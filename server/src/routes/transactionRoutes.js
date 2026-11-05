@@ -7,7 +7,9 @@ router.use(authenticateToken);
 
 // Student and Admin can view transactions (filtered appropriately)
 router.get('/', transactionController.getAllTransactions);
-router.get('/:id', transactionController.getTransactionById);
+
+// Automated overdue detection trigger (Admin only)
+router.post('/process-overdue', requireAdmin, transactionController.triggerProcessOverdue);
 
 // Student borrow route
 router.post('/borrow', transactionController.borrowBook);
@@ -16,5 +18,13 @@ router.post('/borrow', transactionController.borrowBook);
 router.post('/issue', requireAdmin, transactionController.issueBook);
 router.post('/return', requireAdmin, transactionController.returnBook);
 
+// Loan Renewal Engine (Phase 2): Student self-renewal and Admin circulation renewal
+router.put('/:id/renew', transactionController.renewBook);
+
+// Renewal Audit History
+router.get('/:id/renewals', transactionController.getRenewalHistory);
+
+// Transaction detail by ID
+router.get('/:id', transactionController.getTransactionById);
 
 module.exports = router;

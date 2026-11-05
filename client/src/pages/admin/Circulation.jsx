@@ -11,7 +11,10 @@ import {
   Search,
   RotateCcw,
   Sparkles,
-  Info
+  Info,
+  History,
+  Clock,
+  ShieldCheck
 } from 'lucide-react';
 import {
   transactionsApi,
@@ -24,6 +27,7 @@ import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
 import Badge from '../../components/common/Badge';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
+import Modal from '../../components/common/Modal';
 
 export const Circulation = () => {
   const location = useLocation();
@@ -34,7 +38,12 @@ export const Circulation = () => {
   // ISSUE STATE
   const [students, setStudents] = useState([]);
   const [books, setBooks] = useState([]);
-  const [settings, setSettings] = useState({ borrowing_period_days: 14, fine_rate_per_day: 5 });
+  const [settings, setSettings] = useState({ 
+    borrowing_period_days: 14, 
+    fine_rate_per_day: 5,
+    max_renewal_limit: 2,
+    renewal_period_days: 14
+  });
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [selectedBookId, setSelectedBookId] = useState('');
   const [customDueDate, setCustomDueDate] = useState('');
@@ -50,6 +59,19 @@ export const Circulation = () => {
     new Date().toISOString().split('T')[0]
   );
   const [returnSummary, setReturnSummary] = useState(null);
+
+  // RENEWAL STATE
+  const [renewModalOpen, setRenewModalOpen] = useState(false);
+  const [selectedTxForRenew, setSelectedTxForRenew] = useState(null);
+  const [renewCustomDueDate, setRenewCustomDueDate] = useState('');
+  const [renewing, setRenewing] = useState(false);
+  const [auditingOverdue, setAuditingOverdue] = useState(false);
+
+  // RENEWAL AUDIT HISTORY STATE
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [selectedTxForHistory, setSelectedTxForHistory] = useState(null);
+  const [renewHistoryList, setRenewHistoryList] = useState([]);
+  const [loadingRenewHistory, setLoadingRenewHistory] = useState(false);
 
   // HISTORY STATE
   const [historyList, setHistoryList] = useState([]);
@@ -71,6 +93,8 @@ export const Circulation = () => {
           setSettings({
             borrowing_period_days: parseInt(s.borrowing_period_days, 10) || 14,
             fine_rate_per_day: parseFloat(s.fine_rate_per_day) || 5,
+            max_renewal_limit: parseInt(s.max_renewal_limit, 10) || 2,
+            renewal_period_days: parseInt(s.renewal_period_days, 10) || 14,
           });
         }
       } catch {}
@@ -216,6 +240,66 @@ export const Circulation = () => {
       toast.error(err.response?.data?.message || 'Failed to process return');
     } finally {
       setReturning(false);
+    }
+  };
+
+  const handleOpenRenewModal = (tx) => {
+    setSelectedTxForRenew(tx);
+    const currentDue = new Date(tx.due_date);
+    currentDue.setDate(currentDue.getDate() + (settings.renewal_period_days || 14));
+    setRenewCustomDueDate(currentDue.toISOString().split('T')[0]);
+    setRenewModalOpen(true);
+  };
+
+  const handleProcessRenew = async () => {
+    if (!selectedTxForRenew) return;
+    try {
+      setRenewing(true);
+      const res = await transactionsApi.renew(selectedTxForRenew.id, {
+        customDueDate: renewCustomDueDate
+      });
+      if (res.data?.success) {
+        toast.success(res.data.message || 'Loan successfully renewed');
+        setRenewModalOpen(false);
+        setSelectedTxForRenew(null);
+        fetchActiveLoans();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to renew book loan');
+    } finally {
+      setRenewing(false);
+    }
+  };
+
+  const handleRunOverdueAudit = async () => {
+    try {
+      setAuditingOverdue(true);
+      const res = await transactionsApi.processOverdue();
+      if (res.data?.success) {
+        toast.success(res.data.message || 'Automated overdue audit finished');
+        fetchActiveLoans();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to execute overdue cycle');
+    } finally {
+      setAuditingOverdue(false);
+    }
+  };
+
+  const handleOpenRenewHistory = async (tx) => {
+    setSelectedTxForHistory(tx);
+    setHistoryModalOpen(true);
+    try {
+      setLoadingRenewHistory(true);
+      const res = await transactionsApi.getRenewals(tx.id);
+      if (res.data?.success) {
+        setRenewHistoryList(res.data.renewals || []);
+      }
+    } catch {
+      toast.error('Failed to load renewal history');
+      setRenewHistoryList([]);
+    } finally {
+      setLoadingRenewHistory(false);
     }
   };
 
@@ -467,8 +551,8 @@ export const Circulation = () => {
           )}
 
           <Card className="p-4" bodyClassName="p-0">
-            <div className="p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="relative w-full sm:max-w-md">
+            <div className="p-4 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+              <div className="relative flex-1 sm:max-w-md">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -479,21 +563,34 @@ export const Circulation = () => {
                 />
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <span>Simulate Return Date:</span>
-                <input
-                  type="date"
-                  value={customReturnDate}
-                  onChange={(e) => setCustomReturnDate(e.target.value)}
-                  className="glass-input px-3 py-1.5 rounded-xl text-xs"
-                />
+              <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="flex items-center gap-2 text-slate-500">
+                  <span>Simulate Return Date:</span>
+                  <input
+                    type="date"
+                    value={customReturnDate}
+                    onChange={(e) => setCustomReturnDate(e.target.value)}
+                    className="glass-input px-3 py-1.5 rounded-xl text-xs"
+                  />
+                </div>
+
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon={Sparkles}
+                  isLoading={auditingOverdue}
+                  onClick={handleRunOverdueAudit}
+                  title="Run real-time automated overdue detection, update status and dispatch warning alerts"
+                >
+                  Run Overdue Audit
+                </Button>
               </div>
             </div>
           </Card>
 
           <Card
             title="Active Books on Loan"
-            subtitle={`${activeLoans.length} active transactions ready to be checked back in`}
+            subtitle={`${activeLoans.length} active transactions ready to be renewed or checked back in`}
             bodyClassName="p-0"
           >
             {loadingLoans ? (
@@ -512,13 +609,18 @@ export const Circulation = () => {
                       <th className="py-3 px-4">Student</th>
                       <th className="py-3 px-4">Issued</th>
                       <th className="py-3 px-4">Due</th>
+                      <th className="py-3 px-4 text-center">Renewals</th>
                       <th className="py-3 px-4">Fine Preview</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
                     {activeLoans.map((tx) => {
                       const fineEst = calculateLiveFine(tx.due_date, customReturnDate);
+                      const renewalCount = tx.renewal_count || 0;
+                      const maxLimit = settings.max_renewal_limit || 2;
+                      const canRenew = !fineEst.isOverdue && renewalCount < maxLimit;
+
                       return (
                         <tr
                           key={tx.id}
@@ -542,6 +644,27 @@ export const Circulation = () => {
                           <td className="py-3 px-4 text-slate-500">
                             {tx.due_date?.split('T')[0]}
                           </td>
+                          <td className="py-3 px-4 text-center">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                renewalCount >= maxLimit
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
+                                  : renewalCount > 0
+                                  ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                            >
+                              {renewalCount} / {maxLimit}
+                            </span>
+                            {renewalCount > 0 && (
+                              <button
+                                onClick={() => handleOpenRenewHistory(tx)}
+                                className="block mx-auto text-[10px] text-brand-600 dark:text-brand-400 hover:underline mt-0.5"
+                              >
+                                Log
+                              </button>
+                            )}
+                          </td>
                           <td className="py-3 px-4">
                             {fineEst.isOverdue ? (
                               <span className="inline-flex items-center gap-1 font-bold text-rose-500">
@@ -555,17 +678,35 @@ export const Circulation = () => {
                             )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <Button
-                              size="xs"
-                              variant={fineEst.isOverdue ? 'danger' : 'primary'}
-                              isLoading={returning && selectedTxForReturn?.id === tx.id}
-                              onClick={() => {
-                                setSelectedTxForReturn(tx);
-                                handleProcessReturn(tx);
-                              }}
-                            >
-                              Process Return
-                            </Button>
+                            <div className="flex items-center justify-end gap-1.5">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                icon={RotateCcw}
+                                disabled={!canRenew}
+                                title={
+                                  fineEst.isOverdue
+                                    ? 'Overdue loans cannot be renewed'
+                                    : renewalCount >= maxLimit
+                                    ? `Renewal limit of ${maxLimit} reached`
+                                    : 'Extend loan period'
+                                }
+                                onClick={() => handleOpenRenewModal(tx)}
+                              >
+                                Renew
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant={fineEst.isOverdue ? 'danger' : 'primary'}
+                                isLoading={returning && selectedTxForReturn?.id === tx.id}
+                                onClick={() => {
+                                  setSelectedTxForReturn(tx);
+                                  handleProcessReturn(tx);
+                                }}
+                              >
+                                Return
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -598,6 +739,7 @@ export const Circulation = () => {
                     <th className="py-3 px-4">Issued</th>
                     <th className="py-3 px-4">Due</th>
                     <th className="py-3 px-4">Returned</th>
+                    <th className="py-3 px-4 text-center">Renewals</th>
                     <th className="py-3 px-4">Status</th>
                     <th className="py-3 px-4 text-right">Fine</th>
                   </tr>
@@ -613,6 +755,19 @@ export const Circulation = () => {
                       <td className="py-3 px-4 text-slate-500">{tx.issue_date?.split('T')[0]}</td>
                       <td className="py-3 px-4 text-slate-500">{tx.due_date?.split('T')[0]}</td>
                       <td className="py-3 px-4 text-slate-500">{tx.return_date?.split('T')[0] || '—'}</td>
+                      <td className="py-3 px-4 text-center">
+                        <span className="font-semibold text-slate-600 dark:text-slate-400">
+                          {tx.renewal_count || 0}
+                        </span>
+                        {Number(tx.renewal_count) > 0 && (
+                          <button
+                            onClick={() => handleOpenRenewHistory(tx)}
+                            className="block mx-auto text-[10px] text-brand-600 dark:text-brand-400 hover:underline mt-0.5"
+                          >
+                            Audit
+                          </button>
+                        )}
+                      </td>
                       <td className="py-3 px-4"><Badge status={tx.status} size="xs" /></td>
                       <td className="py-3 px-4 text-right font-medium">
                         {Number(tx.fine_amount) > 0 ? (
@@ -629,6 +784,146 @@ export const Circulation = () => {
           )}
         </Card>
       )}
+
+      {/* Admin Loan Renewal Modal */}
+      <Modal
+        isOpen={renewModalOpen}
+        onClose={() => {
+          setRenewModalOpen(false);
+          setSelectedTxForRenew(null);
+        }}
+        title="Admin Circulation Renewal"
+        subtitle={selectedTxForRenew ? `Transaction #${selectedTxForRenew.id} — "${selectedTxForRenew.book_title}"` : ''}
+      >
+        {selectedTxForRenew && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 space-y-2">
+              <div className="flex justify-between">
+                <span className="text-slate-400">Student Cardholder:</span>
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {selectedTxForRenew.student_name} ({selectedTxForRenew.student_email})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Current Due Date:</span>
+                <span className="font-semibold text-slate-700 dark:text-slate-300">
+                  {selectedTxForRenew.due_date?.split('T')[0]}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Renewal Cycle Count:</span>
+                <span className="font-bold text-brand-600 dark:text-brand-400">
+                  {selectedTxForRenew.renewal_count || 0} / {settings.max_renewal_limit || 2} used
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                New Extended Return Deadline *
+              </label>
+              <input
+                type="date"
+                required
+                value={renewCustomDueDate}
+                min={new Date().toISOString().split('T')[0]}
+                onChange={(e) => setRenewCustomDueDate(e.target.value)}
+                className="glass-input w-full px-3 py-2.5 rounded-2xl text-slate-900 dark:text-white focus:outline-none"
+              />
+              <span className="text-[10px] text-slate-400 mt-1 block">
+                Standard renewal period grants +{settings.renewal_period_days || 14} days from current deadline. Admins may adjust if necessary.
+              </span>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setRenewModalOpen(false);
+                  setSelectedTxForRenew(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                icon={RotateCcw}
+                isLoading={renewing}
+                onClick={handleProcessRenew}
+              >
+                Confirm & Extend Loan
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Renewal Audit History Modal */}
+      <Modal
+        isOpen={historyModalOpen}
+        onClose={() => {
+          setHistoryModalOpen(false);
+          setSelectedTxForHistory(null);
+        }}
+        title="Circulation Renewal Audit Ledger"
+        subtitle={selectedTxForHistory ? `Transaction #${selectedTxForHistory.id} — "${selectedTxForHistory.book_title}"` : ''}
+      >
+        <div className="space-y-4 text-xs">
+          {loadingRenewHistory ? (
+            <LoadingSpinner text="Retrieving renewal ledger..." className="py-8" />
+          ) : renewHistoryList.length === 0 ? (
+            <div className="py-6 text-center text-slate-400">
+              No previous renewals recorded for this loan.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {renewHistoryList.map((entry, idx) => (
+                <div
+                  key={entry.id || idx}
+                  className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 text-xs"
+                >
+                  <div className="flex items-center justify-between font-bold text-slate-900 dark:text-white">
+                    <span className="flex items-center gap-1.5 text-brand-600 dark:text-brand-400">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Renewal #{entry.renewal_number || idx + 1}
+                    </span>
+                    <span className="text-slate-400 text-[11px] font-normal">
+                      {new Date(entry.created_at).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-slate-200/50 dark:border-slate-700/50 text-[11px]">
+                    <div>
+                      <span className="text-slate-400 block">Previous Deadline:</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {entry.old_due_date?.split('T')[0]}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block">Extended Due Date:</span>
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {entry.new_due_date?.split('T')[0]}
+                      </span>
+                    </div>
+                  </div>
+                  {entry.renewed_by_name && (
+                    <div className="mt-2 text-[10px] text-slate-400">
+                      Authorized by: <span className="font-semibold">{entry.renewed_by_name}</span> ({entry.renewed_by_role || 'Staff'})
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <Button size="sm" variant="secondary" onClick={() => setHistoryModalOpen(false)}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 };

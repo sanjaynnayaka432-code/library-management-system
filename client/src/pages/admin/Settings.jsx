@@ -7,7 +7,8 @@ import {
   BookOpen,
   Mail,
   Shield,
-  CheckCircle2
+  CheckCircle2,
+  RotateCcw
 } from 'lucide-react';
 import { settingsApi } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
@@ -20,6 +21,8 @@ export const Settings = () => {
     borrowing_period_days: '14',
     fine_rate_per_day: '5',
     max_books_per_student: '5',
+    max_renewal_limit: '2',
+    renewal_period_days: '14',
     library_name: 'LibXVerse — Smart Library Management System',
     contact_email: 'librarian@libxverse.edu',
   });
@@ -148,6 +151,54 @@ export const Settings = () => {
               />
               <span className="text-[10px] text-slate-400 mt-1 block">
                 Maximum active loans concurrent per member
+              </span>
+            </div>
+          </div>
+        </Card>
+
+        {/* Loan Renewal Engine Policies */}
+        <Card
+          title="Loan Renewal Engine Policies"
+          subtitle="Define maximum renewal boundaries and loan extension parameters"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
+                <RotateCcw className="w-3.5 h-3.5 text-brand-600" />
+                Maximum Renewals Allowed *
+              </label>
+              <input
+                type="number"
+                required
+                min="0"
+                max="10"
+                name="max_renewal_limit"
+                value={formData.max_renewal_limit ?? '2'}
+                onChange={handleChange}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+              <span className="text-[10px] text-slate-400 mt-1 block">
+                Maximum number of times a single book loan may be extended
+              </span>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-indigo-500" />
+                Renewal Extension (Days) *
+              </label>
+              <input
+                type="number"
+                required
+                min="1"
+                max="60"
+                name="renewal_period_days"
+                value={formData.renewal_period_days ?? '14'}
+                onChange={handleChange}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+              <span className="text-[10px] text-slate-400 mt-1 block">
+                Days added to due date for each successful renewal cycle
               </span>
             </div>
           </div>

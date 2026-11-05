@@ -31,15 +31,52 @@ const initDatabase = async () => {
     const connection = await testPool.getConnection();
     console.log(`[Database] Successfully connected to MySQL database: ${dbConfig.database}`);
     
-    // Auto-update overdue transactions on startup
+    // Run safe Phase 2 migrations if needed
     try {
-      const today = new Date().toISOString().split('T')[0];
-      await connection.query(
-        `UPDATE transactions 
-         SET status = 'OVERDUE' 
-         WHERE status = 'ISSUED' AND due_date < ?`,
-        [today]
+      const [colCheck] = await connection.query(
+        `SELECT COUNT(*) as cnt FROM information_schema.COLUMNS 
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'transactions' AND COLUMN_NAME = 'renewal_count'`,
+        [dbConfig.database]
       );
+      if (colCheck[0].cnt === 0) {
+        await connection.query(
+          'ALTER TABLE transactions ADD COLUMN renewal_count INT NOT NULL DEFAULT 0 AFTER fine_amount'
+        );
+        console.log('[Database] Phase 2 migration: Added renewal_count column to transactions table.');
+      }
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS loan_renewals (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          transaction_id INT NOT NULL,
+          renewed_by INT NOT NULL,
+          old_due_date DATE NOT NULL,
+          new_due_date DATE NOT NULL,
+          renewal_number INT NOT NULL DEFAULT 1,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+          FOREIGN KEY (renewed_by) REFERENCES users(id) ON DELETE CASCADE,
+          INDEX idx_renew_trans (transaction_id),
+          INDEX idx_renew_user (renewed_by)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      `);
+
+      await connection.query(`
+        INSERT INTO settings (setting_key, setting_value, description)
+        VALUES 
+          ('max_renewal_limit', '2', 'Maximum number of times a book loan can be renewed'),
+          ('renewal_period_days', '14', 'Loan extension period in days for each renewal')
+        ON DUPLICATE KEY UPDATE description = VALUES(description);
+      `);
+    } catch (migErr) {
+      console.warn('[Database] Phase 2 migration warning:', migErr.message);
+    }
+
+    // Auto-update overdue transactions and fines
+    try {
+      const { processOverdueLoans } = require('../services/circulationService');
+      const overdueResult = await processOverdueLoans();
+      console.log(`[Circulation] Overdue check complete: ${overdueResult.overdueCount || 0} overdue loans tracked.`);
     } catch (e) {
       console.warn('[Database] Overdue check warning:', e.message);
     }

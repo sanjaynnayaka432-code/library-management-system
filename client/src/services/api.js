@@ -79,6 +79,9 @@ export const transactionsApi = {
   issue: (data) => api.post('/transactions/issue', data),
   borrow: (data) => api.post('/transactions/borrow', data),
   returnBook: (data) => api.post('/transactions/return', data),
+  renew: (id, data = {}) => api.put(`/transactions/${id}/renew`, data),
+  getRenewals: (id) => api.get(`/transactions/${id}/renewals`),
+  processOverdue: () => api.post('/transactions/process-overdue'),
   getAll: (params) => api.get('/transactions', { params }),
   getById: (id) => api.get(`/transactions/${id}`),
 };

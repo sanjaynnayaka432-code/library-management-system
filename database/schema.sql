@@ -10,6 +10,7 @@ USE library_management;
 SET FOREIGN_KEY_CHECKS = 0;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS fines;
+DROP TABLE IF EXISTS loan_renewals;
 DROP TABLE IF EXISTS reservations;
 DROP TABLE IF EXISTS transactions;
 DROP TABLE IF EXISTS books;
@@ -74,6 +75,7 @@ CREATE TABLE transactions (
     return_date DATE DEFAULT NULL,
     status ENUM('ISSUED', 'RETURNED', 'OVERDUE') NOT NULL DEFAULT 'ISSUED',
     fine_amount DECIMAL(10, 2) NOT NULL DEFAULT 0.00,
+    renewal_count INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -82,6 +84,21 @@ CREATE TABLE transactions (
     INDEX idx_trans_book (book_id),
     INDEX idx_trans_status (status),
     INDEX idx_trans_due (due_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 4b. LOAN RENEWALS TABLE (Audit Ledger)
+CREATE TABLE loan_renewals (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    transaction_id INT NOT NULL,
+    renewed_by INT NOT NULL,
+    old_due_date DATE NOT NULL,
+    new_due_date DATE NOT NULL,
+    renewal_number INT NOT NULL DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (transaction_id) REFERENCES transactions(id) ON DELETE CASCADE,
+    FOREIGN KEY (renewed_by) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_renew_trans (transaction_id),
+    INDEX idx_renew_user (renewed_by)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 5. RESERVATIONS TABLE
@@ -141,7 +158,9 @@ CREATE TABLE settings (
 INSERT INTO settings (setting_key, setting_value, description) VALUES
 ('borrowing_period_days', '14', 'Default loan period in days'),
 ('fine_rate_per_day', '5.00', 'Fine amount per overdue day in currency units (INR)'),
-('max_books_per_student', '5', 'Maximum simultaneous books allowed per student');
+('max_books_per_student', '5', 'Maximum simultaneous books allowed per student'),
+('max_renewal_limit', '2', 'Maximum number of times a book loan can be renewed'),
+('renewal_period_days', '14', 'Loan extension period in days for each renewal');
 
 -- ===================================================
 -- SEED DATA

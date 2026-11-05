@@ -81,10 +81,23 @@ app.use(errorHandler);
 const startServer = async () => {
   try {
     await initDatabase();
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`🚀 [LibXVerse Server] Running smoothly on http://localhost:${PORT}`);
       console.log(`📚 Ready to manage smart library operations`);
     });
+
+    // Scheduled periodic overdue loan check (every 30 minutes)
+    const { processOverdueLoans } = require('./services/circulationService');
+    const overdueInterval = setInterval(async () => {
+      try {
+        await processOverdueLoans();
+      } catch (err) {
+        console.error('[Circulation Schedule] Failed to run automated overdue cycle:', err.message);
+      }
+    }, 30 * 60 * 1000);
+    overdueInterval.unref();
+
+    return server;
   } catch (err) {
     console.error('❌ Failed to start server:', err);
     process.exit(1);

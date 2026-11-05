@@ -339,7 +339,7 @@ const getAllTransactions = async (req, res, next) => {
     const [transactions] = await query(
       `SELECT 
         t.id, t.user_id, t.book_id, t.issue_date, t.due_date, t.return_date, 
-        t.status, t.fine_amount, t.created_at,
+        t.status, t.fine_amount, t.renewal_count, t.created_at,
         u.name as student_name, u.email as student_email, u.phone as student_phone,
         b.title as book_title, b.isbn, b.cover_image, b.shelf_location,
         DATEDIFF(CURRENT_DATE, t.due_date) as days_overdue,
@@ -396,9 +396,28 @@ const getTransactionById = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
+    // Fetch renewal history audit trail
+    const [renewals] = await query(
+      `SELECT lr.id, lr.transaction_id, lr.renewed_by,
+              DATE_FORMAT(lr.old_due_date, '%Y-%m-%d') as old_due_date,
+              DATE_FORMAT(lr.new_due_date, '%Y-%m-%d') as new_due_date,
+              lr.renewal_number, lr.created_at,
+              u.name as renewed_by_name, u.role as renewed_by_role
+       FROM loan_renewals lr
+       JOIN users u ON lr.renewed_by = u.id
+       WHERE lr.transaction_id = ?
+       ORDER BY lr.created_at ASC`,
+      [id]
+    );
+
+    const transactionData = {
+      ...transactions[0],
+      renewals: renewals || []
+    };
+
     res.status(200).json({
       success: true,
-      transaction: transactions[0]
+      transaction: transactionData
     });
   } catch (error) {
     next(error);
@@ -531,11 +550,255 @@ const borrowBook = async (req, res, next) => {
   }
 };
 
+// PUT /api/transactions/:id/renew
+const renewBook = async (req, res, next) => {
+  const pool = getPool();
+  const conn = await pool.getConnection();
+  try {
+    const { id } = req.params;
+    const { customDueDate } = req.body || {};
+    const requester = req.user;
+
+    await conn.beginTransaction();
+
+    // 1. Fetch transaction with row lock
+    const [transactions] = await conn.query(
+      `SELECT t.*, 
+              DATE_FORMAT(t.due_date, '%Y-%m-%d') as due_date_str,
+              DATE_FORMAT(t.issue_date, '%Y-%m-%d') as issue_date_str,
+              b.title as book_title, b.id as book_id,
+              u.id as student_id, u.name as student_name, u.email as student_email, u.status as student_status
+       FROM transactions t
+       JOIN books b ON t.book_id = b.id
+       JOIN users u ON t.user_id = u.id
+       WHERE t.id = ? FOR UPDATE`,
+      [id]
+    );
+
+    if (transactions.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Transaction not found' });
+    }
+
+    const trans = transactions[0];
+
+    // 2. Authorization validation: Student can only renew their own loan
+    if (requester.role === 'STUDENT' && trans.user_id !== requester.id) {
+      await conn.rollback();
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied: You are not authorized to renew this loan'
+      });
+    }
+
+    // 3. Student account status validation
+    if (trans.student_status !== 'ACTIVE') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: `Student account for ${trans.student_name} is inactive. Cannot renew loan.`
+      });
+    }
+
+    // 4. Return status validation
+    if (trans.status === 'RETURNED') {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'This book has already been returned and cannot be renewed'
+      });
+    }
+
+    // 5. Overdue eligibility validation
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const dueDateObj = new Date(trans.due_date);
+    dueDateObj.setHours(0, 0, 0, 0);
+
+    if (trans.status === 'OVERDUE' || dueDateObj.getTime() < today.getTime()) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'Overdue loans cannot be renewed. Please return the book to the circulation desk and settle any overdue fines.'
+      });
+    }
+
+    // 6. Outstanding unpaid fines check for this transaction
+    const [pendingFines] = await conn.query(
+      'SELECT id, amount FROM fines WHERE transaction_id = ? AND status = "PENDING"',
+      [id]
+    );
+    if (pendingFines.length > 0) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: 'This loan has an outstanding fine. Please settle pending fines before renewing.'
+      });
+    }
+
+    // 7. Maximum renewal limit validation
+    const maxRenewalStr = await getSetting('max_renewal_limit', '2');
+    const maxRenewalLimit = parseInt(maxRenewalStr, 10) || 2;
+    const currentRenewalCount = parseInt(trans.renewal_count, 10) || 0;
+
+    if (currentRenewalCount >= maxRenewalLimit) {
+      await conn.rollback();
+      return res.status(400).json({
+        success: false,
+        message: `Maximum renewal limit of ${maxRenewalLimit} reached for this loan. Book must now be returned.`
+      });
+    }
+
+    // 8. Pending reservation checks
+    // If another student has placed a WAITING hold on this book, renewal must be rejected to ensure queue fairness
+    const [pendingReservations] = await conn.query(
+      `SELECT r.id, r.user_id, u.name as queued_student_name
+       FROM reservations r
+       JOIN users u ON r.user_id = u.id
+       WHERE r.book_id = ? AND r.status = 'WAITING' AND r.user_id != ?`,
+      [trans.book_id, trans.user_id]
+    );
+
+    if (pendingReservations.length > 0) {
+      await conn.rollback();
+      return res.status(409).json({
+        success: false,
+        message: `Renewal unavailable: Another student is currently waitlisted for "${trans.book_title}".`
+      });
+    }
+
+    // 9. Calculate new extended due date
+    const oldDueDateFormatted = trans.due_date_str || (trans.due_date instanceof Date ? trans.due_date.toISOString().split('T')[0] : String(trans.due_date).split('T')[0]);
+    let newDueDateFormatted;
+    if (customDueDate && requester.role === 'ADMIN') {
+      const customDate = new Date(customDueDate);
+      const y = customDate.getFullYear();
+      const m = String(customDate.getMonth() + 1).padStart(2, '0');
+      const d = String(customDate.getDate()).padStart(2, '0');
+      newDueDateFormatted = `${y}-${m}-${d}`;
+    } else {
+      const renewalDaysStr = await getSetting('renewal_period_days', await getSetting('borrowing_period_days', '14'));
+      const renewalDays = parseInt(renewalDaysStr, 10) || 14;
+
+      // Extend from the current due date (standard circulation policy)
+      const [y, m, d] = oldDueDateFormatted.split('-').map(Number);
+      const extendedDueDate = new Date(y, m - 1, d + renewalDays);
+      const year = extendedDueDate.getFullYear();
+      const month = String(extendedDueDate.getMonth() + 1).padStart(2, '0');
+      const day = String(extendedDueDate.getDate()).padStart(2, '0');
+      newDueDateFormatted = `${year}-${month}-${day}`;
+    }
+
+    const newRenewalCount = currentRenewalCount + 1;
+
+    // 10. Persist transaction update
+    await conn.query(
+      `UPDATE transactions 
+       SET due_date = ?, renewal_count = ?, updated_at = NOW() 
+       WHERE id = ?`,
+      [newDueDateFormatted, newRenewalCount, id]
+    );
+
+    // 11. Record renewal history entry in audit ledger
+    await conn.query(
+      `INSERT INTO loan_renewals (transaction_id, renewed_by, old_due_date, new_due_date, renewal_number, created_at)
+       VALUES (?, ?, ?, ?, ?, NOW())`,
+      [id, requester.id, oldDueDateFormatted, newDueDateFormatted, newRenewalCount]
+    );
+
+    await conn.commit();
+
+    // 12. Send notification to student
+    await createNotification(
+      trans.user_id,
+      'Book Loan Renewed Successfully',
+      `Your loan for "${trans.book_title}" has been successfully renewed (${newRenewalCount}/${maxRenewalLimit}). Your new return deadline is ${newDueDateFormatted}.`,
+      'SUCCESS'
+    );
+
+    res.status(200).json({
+      success: true,
+      message: `Loan for "${trans.book_title}" successfully renewed! New due date is ${newDueDateFormatted}.`,
+      transaction: {
+        id: trans.id,
+        bookId: trans.book_id,
+        bookTitle: trans.book_title,
+        oldDueDate: oldDueDateFormatted,
+        newDueDate: newDueDateFormatted,
+        renewalCount: newRenewalCount,
+        maxRenewalLimit
+      }
+    });
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    next(error);
+  } finally {
+    conn.release();
+  }
+};
+
+// GET /api/transactions/:id/renewals
+const getRenewalHistory = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+
+    const [transactions] = await query('SELECT * FROM transactions WHERE id = ?', [id]);
+    if (transactions.length === 0) {
+      return res.status(404).json({ success: false, message: 'Transaction not found' });
+    }
+
+    const trans = transactions[0];
+    if (req.user.role === 'STUDENT' && trans.user_id !== req.user.id) {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const [renewals] = await query(
+      `SELECT lr.id, lr.transaction_id, lr.renewed_by,
+              DATE_FORMAT(lr.old_due_date, '%Y-%m-%d') as old_due_date,
+              DATE_FORMAT(lr.new_due_date, '%Y-%m-%d') as new_due_date,
+              lr.renewal_number, lr.created_at,
+              u.name as renewed_by_name, u.role as renewed_by_role
+       FROM loan_renewals lr
+       JOIN users u ON lr.renewed_by = u.id
+       WHERE lr.transaction_id = ?
+       ORDER BY lr.created_at ASC`,
+      [id]
+    );
+
+    res.status(200).json({
+      success: true,
+      transactionId: parseInt(id, 10),
+      renewalCount: trans.renewal_count || 0,
+      renewals: renewals || []
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// POST /api/transactions/process-overdue (Admin only)
+const triggerProcessOverdue = async (req, res, next) => {
+  try {
+    const { processOverdueLoans } = require('../services/circulationService');
+    const result = await processOverdueLoans();
+    res.status(200).json({
+      success: true,
+      message: `Automated overdue audit finished. Checked active loans, updated ${result.updatedCount || 0} records, dispatched ${result.notificationsSent || 0} overdue notifications.`,
+      result
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   issueBook,
   borrowBook,
   returnBook,
   getAllTransactions,
-  getTransactionById
+  getTransactionById,
+  renewBook,
+  getRenewalHistory,
+  triggerProcessOverdue
 };
 
