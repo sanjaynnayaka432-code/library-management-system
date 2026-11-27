@@ -12,7 +12,15 @@ import {
   CheckCheck,
   ChevronDown,
   BookOpen,
-  Sparkles
+  Sparkles,
+  Clock,
+  AlertTriangle,
+  Bookmark,
+  Receipt,
+  DollarSign,
+  RotateCcw,
+  CheckCircle2,
+  Info
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -88,6 +96,36 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
     } catch {
       toast.error('Failed to mark all as read');
     }
+  };
+
+  const getNotificationIcon = (n) => {
+    const title = (n.title || '').toLowerCase();
+    const type = (n.type || '').toUpperCase();
+    if (title.includes('renew') || type === 'LOAN_RENEWED') {
+      return <RotateCcw className="w-4 h-4 text-indigo-500 shrink-0" />;
+    }
+    if (title.includes('overdue') || type === 'OVERDUE') {
+      return <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />;
+    }
+    if (title.includes('due date') || title.includes('approaching') || type === 'DUE_SOON') {
+      return <Clock className="w-4 h-4 text-amber-500 shrink-0" />;
+    }
+    if (title.includes('issued') || type === 'BOOK_ISSUED') {
+      return <BookOpen className="w-4 h-4 text-emerald-500 shrink-0" />;
+    }
+    if (title.includes('reservation') && (title.includes('available') || title.includes('fulfill'))) {
+      return <Bookmark className="w-4 h-4 text-purple-500 shrink-0" />;
+    }
+    if (title.includes('fine payment') || title.includes('acknowledged') || type === 'FINE_PAID') {
+      return <DollarSign className="w-4 h-4 text-emerald-500 shrink-0" />;
+    }
+    if (title.includes('fine') || type === 'FINE_GENERATED') {
+      return <Receipt className="w-4 h-4 text-amber-500 shrink-0" />;
+    }
+    if (type === 'SUCCESS') {
+      return <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />;
+    }
+    return <Sparkles className="w-4 h-4 text-brand-500 shrink-0" />;
   };
 
   const handleLogout = () => {
@@ -187,18 +225,19 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
                           !n.is_read ? 'bg-brand-500/[0.04] dark:bg-brand-500/[0.08]' : ''
                         }`}
                       >
-                        <div
-                          className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
-                            !n.is_read
-                              ? 'bg-brand-500 shadow-[0_0_8px_rgba(99,102,241,0.9)]'
-                              : 'bg-transparent'
-                          }`}
-                        />
+                        <div className="mt-0.5 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700 shrink-0">
+                          {getNotificationIcon(n)}
+                        </div>
                         <div className="flex-1 min-w-0">
-                          <p className="font-bold text-slate-900 dark:text-white leading-tight">
-                            {n.title}
-                          </p>
-                          <p className="text-slate-600 dark:text-slate-400 mt-1 leading-relaxed break-words">
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-bold text-slate-900 dark:text-white leading-tight">
+                              {n.title}
+                            </p>
+                            {!n.is_read && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-brand-500 shrink-0 animate-pulse" />
+                            )}
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-400 mt-1 leading-relaxed break-words text-[11px]">
                             {n.message}
                           </p>
                           <span className="text-[10px] text-slate-400 mt-1.5 block">
@@ -208,7 +247,7 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
                         {!n.is_read && (
                           <button
                             onClick={(e) => handleMarkAsRead(n.id, e)}
-                            className="text-slate-400 hover:text-brand-500 p-1"
+                            className="text-slate-400 hover:text-brand-500 p-1 shrink-0"
                             title="Mark as read"
                           >
                             <CheckCheck className="w-3.5 h-3.5" />
@@ -217,6 +256,18 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
                       </div>
                     ))
                   )}
+                </div>
+
+                <div className="p-2.5 border-t border-slate-200/50 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.02] text-center">
+                  <button
+                    onClick={() => {
+                      setIsNotifOpen(false);
+                      navigate(isAdmin ? '/admin/notifications' : '/student/notifications');
+                    }}
+                    className="text-xs font-bold text-brand-600 dark:text-brand-400 hover:underline w-full py-0.5"
+                  >
+                    View All Notifications →
+                  </button>
                 </div>
               </div>
             )}

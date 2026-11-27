@@ -384,6 +384,231 @@ async function runTestSuite() {
     await request(`/books/${ph2BookId}`, { method: 'DELETE', headers: adminHeaders });
     await request(`/books/${resvBookId}`, { method: 'DELETE', headers: adminHeaders });
 
+    // ====================================================
+    // PHASE 3 — STUDENT EXPERIENCE & PERSONALIZATION TESTS
+    // ====================================================
+    console.log('\n====================================================');
+    console.log('🌟 [PHASE 3] Student Experience & Personalization Tests');
+    console.log('====================================================');
+
+    // 26. Student Favorites Flow
+    console.log('\n[26] Testing Student Favorites Flow');
+    const favBookId = books.data.books[0].id;
+    // Add to favorites
+    const addFavRes = await request(`/favorites/${favBookId}`, {
+      method: 'POST',
+      headers: studentHeaders
+    });
+    assert(addFavRes.data?.success === true, 'Book added to student favorites');
+
+    // View favorites
+    const getFavsRes = await request('/favorites', { headers: studentHeaders });
+    assert(getFavsRes.data?.success === true, 'Student favorites retrieved');
+    const hasFav = (getFavsRes.data.favorites || []).some((f) => f.book_id === favBookId);
+    assert(hasFav, 'Newly favorited book present in student favorites list');
+
+    // Search favorites
+    const searchFavRes = await request(`/favorites?search=${encodeURIComponent(books.data.books[0].title.slice(0, 5))}`, {
+      headers: studentHeaders
+    });
+    assert(searchFavRes.data?.success === true, 'Favorites search executed');
+
+    // 27. Book Ratings & Reviews (Eligibility & Verification)
+    console.log('\n[27] Testing Book Ratings, Reviews & Eligibility Verification');
+    // Check eligibility on a book Sarah has NOT borrowed
+    const newBookForReview = await request('/books', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Review Verification Volume',
+        isbn: '9789988776655',
+        author: 'Review Scholar',
+        category_id: 1,
+        total_copies: 2,
+      })
+    });
+    const revBookId = newBookForReview.data.book.id;
+
+    // Sarah has NOT borrowed this book: review MUST be rejected
+    const unborrowedReviewAttempt = await request(`/books/${revBookId}/reviews`, {
+      method: 'POST',
+      headers: studentHeaders,
+      body: JSON.stringify({
+        rating: 5,
+        review_text: 'I have not read this book yet!'
+      })
+    });
+    assert(unborrowedReviewAttempt.status === 403, 'Review attempt on unborrowed volume rejected with HTTP 403');
+    assert(unborrowedReviewAttempt.data?.message?.toLowerCase().includes('borrowed'), 'Error message specifies verified reader requirement');
+
+    // Now issue book to Sarah and return it
+    const issueForReview = await request('/transactions/issue', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ userId: studentId, bookId: revBookId })
+    });
+    const reviewTxId = issueForReview.data.transactionId;
+
+    // Check eligibility endpoint
+    const eligRes = await request(`/reviews/book/${revBookId}/eligibility`, { headers: studentHeaders });
+    assert(eligRes.data?.success === true && eligRes.data?.eligible === true, 'Student confirmed eligible after borrowing');
+
+    // Post valid review
+    const postReviewRes = await request(`/books/${revBookId}/reviews`, {
+      method: 'POST',
+      headers: studentHeaders,
+      body: JSON.stringify({
+        rating: 5,
+        review_text: 'Excellent clarity and academic rigor!'
+      })
+    });
+    assert(postReviewRes.data?.success === true, 'Verified student review posted successfully');
+    const createdReviewId = postReviewRes.data.review?.id || postReviewRes.data.reviewId;
+
+    // Prevent duplicate review for the same book
+    const dupReviewAttempt = await request(`/books/${revBookId}/reviews`, {
+      method: 'POST',
+      headers: studentHeaders,
+      body: JSON.stringify({
+        rating: 4,
+        review_text: 'Trying to post duplicate review'
+      })
+    });
+    assert(dupReviewAttempt.status === 400, 'Duplicate review rejected with HTTP 400');
+
+    // Edit own review
+    if (createdReviewId) {
+      const editReviewRes = await request(`/reviews/${createdReviewId}`, {
+        method: 'PUT',
+        headers: studentHeaders,
+        body: JSON.stringify({
+          rating: 4,
+          review_text: 'Updated review: thoroughly enjoyed upon second reading.'
+        })
+      });
+      assert(editReviewRes.data?.success === true, 'Author edited their own review');
+    }
+
+    // Admin review moderation
+    if (createdReviewId) {
+      const modRes = await request(`/reviews/${createdReviewId}/status`, {
+        method: 'PUT',
+        headers: adminHeaders,
+        body: JSON.stringify({ status: 'APPROVED' })
+      });
+      assert(modRes.data?.success === true, 'Admin successfully moderated review status to APPROVED');
+    }
+
+    // 28. Student Notifications Flow
+    console.log('\n[28] Testing Student Notifications Flow & Read Status');
+    const notifsRes = await request('/notifications', { headers: studentHeaders });
+    assert(notifsRes.data?.success === true, 'Student notifications retrieved');
+    if (notifsRes.data.notifications?.length > 0) {
+      const firstNotifId = notifsRes.data.notifications[0].id;
+      const markOneRes = await request(`/notifications/${firstNotifId}/read`, {
+        method: 'PUT',
+        headers: studentHeaders
+      });
+      assert(markOneRes.data?.success === true, 'Single notification marked as read');
+
+      const markAllRes = await request('/notifications/read-all', {
+        method: 'PUT',
+        headers: studentHeaders
+      });
+      assert(markAllRes.data?.success === true, 'All notifications marked as read');
+    }
+
+    // 29. Student Reading History Flow
+    console.log('\n[29] Testing Student Reading History with Filters');
+    const historyRes = await request('/transactions?limit=10', { headers: studentHeaders });
+    assert(historyRes.data?.success === true, 'Student reading history retrieved');
+    assert(Array.isArray(historyRes.data.transactions), 'History transactions is an array');
+
+    const filteredHistRes = await request(`/transactions?search=${encodeURIComponent(books.data.books[0].title.slice(0, 4))}`, {
+      headers: studentHeaders
+    });
+    assert(filteredHistRes.data?.success === true, 'Reading history search executed');
+
+    // 30. Student Profile & Borrowing Statistics
+    console.log('\n[30] Testing Student Profile Update & Borrowing Statistics');
+    const profileStatsRes = await request('/auth/profile/stats', { headers: studentHeaders });
+    assert(profileStatsRes.data?.success === true, 'Profile borrowing statistics retrieved');
+    assert(typeof profileStatsRes.data?.stats?.totalBorrows === 'number', 'Profile stats contains totalBorrows');
+
+    const updateProfileRes = await request('/auth/profile', {
+      method: 'PUT',
+      headers: studentHeaders,
+      body: JSON.stringify({
+        name: 'Sarah Jenkins',
+        phone: '+91 98765 43210'
+      })
+    });
+    assert(updateProfileRes.data?.success === true, 'Profile contact information updated');
+    assert(updateProfileRes.data.user.role === 'STUDENT', 'User role remained securely unchanged');
+
+    // 31. Personalized Book Recommendations
+    console.log('\n[31] Testing Personalized Database Recommendations');
+    const recsRes = await request('/books/recommendations', { headers: studentHeaders });
+    assert(recsRes.data?.success === true, 'Personalized recommendations retrieved');
+    assert(Array.isArray(recsRes.data.personalized), 'Recommendations includes personalized list');
+    assert(Array.isArray(recsRes.data.popularBooks), 'Recommendations includes popularBooks list');
+    assert(Array.isArray(recsRes.data.recentlyAdded), 'Recommendations includes recentlyAdded list');
+
+    // 32. Student Dashboard 6 KPI Metrics & Analytics
+    console.log('\n[32] Testing Student Dashboard 6 KPI Metrics & Reading Analytics');
+    const studentDashRes = await request('/dashboard/stats', { headers: studentHeaders });
+    assert(studentDashRes.data?.success === true, 'Student dashboard payload returned');
+    const sStats = studentDashRes.data?.stats;
+    assert(typeof sStats.totalBorrows === 'number', 'Dashboard has totalBorrows KPI');
+    assert(typeof sStats.currentlyBorrowed === 'number', 'Dashboard has currentlyBorrowed KPI');
+    assert(typeof sStats.returnedBooks === 'number', 'Dashboard has returnedBooks KPI');
+    assert(typeof sStats.overdue === 'number', 'Dashboard has overdue KPI');
+    assert(typeof sStats.pendingFines === 'number', 'Dashboard has pendingFines KPI');
+    assert(typeof sStats.reservations === 'number', 'Dashboard has reservations KPI');
+    assert(Array.isArray(studentDashRes.data?.analytics?.monthlyActivity), 'Dashboard has monthlyActivity analytics');
+    assert(Array.isArray(studentDashRes.data?.analytics?.favoriteCategories), 'Dashboard has favoriteCategories analytics');
+
+    // 33. Security & Access Control Enforcement
+    console.log('\n[33] Testing Security & Access Control Guardrails');
+    // Student trying to moderate a review
+    if (createdReviewId) {
+      const studentModAttempt = await request(`/reviews/${createdReviewId}/status`, {
+        method: 'PUT',
+        headers: studentHeaders,
+        body: JSON.stringify({ status: 'REJECTED' })
+      });
+      assert(studentModAttempt.status === 403, 'Student blocked from review moderation with HTTP 403');
+    }
+
+    // Student trying to edit another user's review
+    // Let Alex try to edit Sarah's review
+    if (createdReviewId) {
+      const crossUserEditAttempt = await request(`/reviews/${createdReviewId}`, {
+        method: 'PUT',
+        headers: alexHeaders,
+        body: JSON.stringify({ rating: 1, review_text: 'Alex trying to overwrite Sarah review' })
+      });
+      assert(crossUserEditAttempt.status === 403, 'Cross-user review modification rejected with HTTP 403');
+    }
+
+    // Clean up review test book and loan
+    await request('/transactions/return', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ transactionId: reviewTxId })
+    });
+    if (createdReviewId) {
+      await request(`/reviews/${createdReviewId}`, { method: 'DELETE', headers: studentHeaders });
+    }
+    await request(`/books/${revBookId}`, { method: 'DELETE', headers: adminHeaders });
+
+    // Remove favorite test
+    const removeFavRes = await request(`/favorites/${favBookId}`, {
+      method: 'DELETE',
+      headers: studentHeaders
+    });
+    assert(removeFavRes.data?.success === true, 'Removed book from favorites');
+
     console.log('\n====================================================');
     console.log(`🏁 [Test Suite Complete] Passed: ${passed} | Failed: ${failed}`);
     console.log('====================================================\n');

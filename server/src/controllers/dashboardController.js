@@ -119,12 +119,24 @@ const getDashboardStats = async (req, res, next) => {
         overdueList
       });
     } else {
-      // STUDENT Dashboard
+      // STUDENT Dashboard & Personal Reading Analytics
       const userId = req.user.id;
 
-      const [borrowed] = await query(
+      // 1. KPI Statistics (All 6 metrics)
+      const [totalBorrows] = await query(
+        `SELECT COUNT(*) as count FROM transactions WHERE user_id = ?`,
+        [userId]
+      );
+
+      const [currentlyBorrowed] = await query(
         `SELECT COUNT(*) as count FROM transactions 
          WHERE user_id = ? AND status IN ('ISSUED', 'OVERDUE')`,
+        [userId]
+      );
+
+      const [returnedBooks] = await query(
+        `SELECT COUNT(*) as count FROM transactions 
+         WHERE user_id = ? AND status = 'RETURNED'`,
         [userId]
       );
 
@@ -151,40 +163,160 @@ const getDashboardStats = async (req, res, next) => {
         [userId]
       );
 
-      // Student active loans with remaining days
-      const [currentLoans] = await query(
+      // 2. Upcoming Due Dates
+      const [upcomingDueDates] = await query(
         `SELECT 
-          t.id as transaction_id, t.issue_date, t.due_date, t.status,
+          t.id as transaction_id, t.issue_date, t.due_date, t.status, t.renewal_count,
           DATEDIFF(t.due_date, CURRENT_DATE) as days_remaining,
-          b.id as book_id, b.title, b.isbn, b.author, b.cover_image, b.shelf_location
+          b.id as book_id, b.title, b.isbn, b.author, b.cover_image, b.shelf_location,
+          c.name as category_name
          FROM transactions t
          JOIN books b ON t.book_id = b.id
+         LEFT JOIN categories c ON b.category_id = c.id
          WHERE t.user_id = ? AND t.status IN ('ISSUED', 'OVERDUE')
-         ORDER BY t.due_date ASC`,
+         ORDER BY t.due_date ASC
+         LIMIT 6`,
         [userId]
       );
 
-      // Recommended / Popular books
-      const [recommendedBooks] = await query(
-        `SELECT b.id, b.title, b.author, b.cover_image, b.available_copies, c.name as category_name
+      // 3. Recommended Books (database-driven by favorite categories and top authors)
+      const [favCatRows] = await query(
+        `SELECT DISTINCT b.category_id 
+         FROM favorites f
+         JOIN books b ON f.book_id = b.id
+         WHERE f.user_id = ?
+         UNION
+         SELECT DISTINCT b.category_id
+         FROM transactions t
+         JOIN books b ON t.book_id = b.id
+         WHERE t.user_id = ?`,
+        [userId, userId]
+      );
+      const catIds = favCatRows.map((r) => r.category_id).filter(Boolean);
+
+      let recommendedBooks = [];
+      if (catIds.length > 0) {
+        const [recs] = await query(
+          `SELECT b.id, b.title, b.author, b.cover_image, b.available_copies, b.rating_avg, c.name as category_name
+           FROM books b
+           LEFT JOIN categories c ON b.category_id = c.id
+           WHERE b.category_id IN (${catIds.map(() => '?').join(',')})
+             AND b.id NOT IN (SELECT book_id FROM transactions WHERE user_id = ?)
+           ORDER BY b.rating_avg DESC, b.available_copies DESC
+           LIMIT 6`,
+          [...catIds, userId]
+        );
+        recommendedBooks = recs;
+      }
+      if (recommendedBooks.length === 0) {
+        const [fallbackRecs] = await query(
+          `SELECT b.id, b.title, b.author, b.cover_image, b.available_copies, b.rating_avg, c.name as category_name
+           FROM books b
+           LEFT JOIN categories c ON b.category_id = c.id
+           ORDER BY b.rating_avg DESC, b.available_copies DESC
+           LIMIT 6`
+        );
+        recommendedBooks = fallbackRecs;
+      }
+
+      // 4. Recently Added Books
+      const [recentlyAdded] = await query(
+        `SELECT b.id, b.title, b.author, b.cover_image, b.available_copies, b.rating_avg, c.name as category_name
          FROM books b
-         JOIN categories c ON b.category_id = c.id
-         ORDER BY b.available_copies DESC, b.created_at DESC
+         LEFT JOIN categories c ON b.category_id = c.id
+         ORDER BY b.created_at DESC
          LIMIT 6`
+      );
+
+      // 5. Popular Books (highest loan frequency)
+      const [popularBooks] = await query(
+        `SELECT b.id, b.title, b.author, b.cover_image, b.available_copies, b.rating_avg, c.name as category_name,
+                COUNT(t.id) as borrow_count
+         FROM books b
+         LEFT JOIN categories c ON b.category_id = c.id
+         LEFT JOIN transactions t ON b.id = t.book_id
+         GROUP BY b.id
+         ORDER BY borrow_count DESC, b.rating_avg DESC
+         LIMIT 6`
+      );
+
+      // 6. Recent Student Notifications
+      const [recentNotifications] = await query(
+        `SELECT id, title, message, type, is_read, created_at
+         FROM notifications
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 5`,
+        [userId]
+      );
+
+      // 7. Personal Reading Analytics (Step 9)
+      // Monthly borrowing activity (past 6 months)
+      const [monthlyActivity] = await query(
+        `SELECT 
+          DATE_FORMAT(issue_date, '%b %Y') as month,
+          COUNT(*) as borrows,
+          COUNT(CASE WHEN status = 'RETURNED' THEN 1 END) as returns
+         FROM transactions
+         WHERE user_id = ? AND issue_date >= DATE_SUB(CURRENT_DATE, INTERVAL 6 MONTH)
+         GROUP BY DATE_FORMAT(issue_date, '%Y-%m'), DATE_FORMAT(issue_date, '%b %Y')
+         ORDER BY DATE_FORMAT(issue_date, '%Y-%m') ASC`,
+        [userId]
+      );
+
+      // Favorite categories by borrow count
+      const [favoriteCategories] = await query(
+        `SELECT c.name as category, COUNT(t.id) as count
+         FROM transactions t
+         JOIN books b ON t.book_id = b.id
+         JOIN categories c ON b.category_id = c.id
+         WHERE t.user_id = ?
+         GROUP BY c.id
+         ORDER BY count DESC
+         LIMIT 5`,
+        [userId]
+      );
+
+      // Most frequently borrowed authors
+      const [topAuthors] = await query(
+        `SELECT b.author, COUNT(t.id) as count
+         FROM transactions t
+         JOIN books b ON t.book_id = b.id
+         WHERE t.user_id = ? AND b.author IS NOT NULL AND b.author != ''
+         GROUP BY b.author
+         ORDER BY count DESC
+         LIMIT 5`,
+        [userId]
       );
 
       return res.status(200).json({
         success: true,
         role: 'STUDENT',
         stats: {
-          currentlyBorrowed: borrowed[0].count || 0,
+          totalBorrows: totalBorrows[0].count || 0,
+          currentlyBorrowed: currentlyBorrowed[0].count || 0,
+          returnedBooks: returnedBooks[0].count || 0,
           dueSoon: dueSoon[0].count || 0,
           overdue: overdue[0].count || 0,
           pendingFines: parseFloat(fines[0].total) || 0,
+          activeReservations: reservations[0].count || 0,
           reservations: reservations[0].count || 0
         },
-        currentLoans,
-        recommendedBooks
+        upcomingDueDates,
+        currentLoans: upcomingDueDates,
+        recommendedBooks,
+        recentlyAdded,
+        popularBooks,
+        recentNotifications,
+        analytics: {
+          monthlyActivity: monthlyActivity.length > 0 ? monthlyActivity : [
+            { month: 'Current', borrows: totalBorrows[0].count || 1, returns: returnedBooks[0].count || 0 }
+          ],
+          favoriteCategories: favoriteCategories.length > 0 ? favoriteCategories : [
+            { category: 'General', count: 1 }
+          ],
+          topAuthors: topAuthors.length > 0 ? topAuthors : []
+        }
       });
     }
   } catch (error) {

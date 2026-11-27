@@ -35,6 +35,8 @@ import MyReservations from './pages/student/MyReservations';
 import MyFines from './pages/student/MyFines';
 import Profile from './pages/student/Profile';
 import Favorites from './pages/student/Favorites';
+import ReadingHistory from './pages/student/ReadingHistory';
+import StudentNotifications from './pages/student/Notifications';
 
 
 // Root redirector based on authentication status & role
@@ -191,6 +193,22 @@ export const App = () => {
           element={
             <ProtectedRoute allowedRoles={['STUDENT', 'ADMIN']}>
               <Favorites />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/student/history"
+          element={
+            <ProtectedRoute allowedRoles={['STUDENT', 'ADMIN']}>
+              <ReadingHistory />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/student/notifications"
+          element={
+            <ProtectedRoute allowedRoles={['STUDENT', 'ADMIN']}>
+              <StudentNotifications />
             </ProtectedRoute>
           }
         />

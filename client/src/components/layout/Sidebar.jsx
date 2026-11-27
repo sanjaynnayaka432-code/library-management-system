@@ -18,7 +18,8 @@ import {
   Heart,
   X,
   Sparkles,
-  Database
+  Database,
+  History
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -53,8 +54,10 @@ export const Sidebar = ({ isOpen, onClose }) => {
     { name: 'Browse Catalog', path: '/catalog', icon: Search },
     { name: 'My Favorites', path: '/student/favorites', icon: Heart },
     { name: 'My Borrowed Books', path: '/student/my-books', icon: BookMarked },
+    { name: 'Reading History', path: '/student/history', icon: History },
     { name: 'My Reservations', path: '/student/my-reservations', icon: CalendarClock },
     { name: 'My Fines & Dues', path: '/student/my-fines', icon: Receipt },
+    { name: 'Notifications', path: '/student/notifications', icon: Bell },
     { name: 'Profile & Security', path: '/student/profile', icon: UserCircle },
   ];
 

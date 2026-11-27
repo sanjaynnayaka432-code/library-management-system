@@ -15,6 +15,7 @@ import {
   Hash,
   Share2,
   Check,
+  X,
   Sparkles,
   Heart,
   Star,
@@ -23,7 +24,10 @@ import {
   MessageSquare,
   Trash2,
   Send,
-  AlertCircle
+  AlertCircle,
+  Edit3,
+  ShieldCheck,
+  RotateCcw
 } from 'lucide-react';
 import { booksApi, reservationsApi, transactionsApi, favoritesApi, reviewsApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -56,6 +60,8 @@ export const BookDetails = () => {
   const [reviewHoverRating, setReviewHoverRating] = useState(0);
   const [reviewText, setReviewText] = useState('');
   const [submittingReview, setSubmittingReview] = useState(false);
+  const [eligibility, setEligibility] = useState(null);
+  const [editingReviewId, setEditingReviewId] = useState(null);
 
   const fetchBook = async () => {
     try {
@@ -82,11 +88,22 @@ export const BookDetails = () => {
     } catch {}
   };
 
+  const fetchEligibility = async () => {
+    if (!isAuthenticated) return;
+    try {
+      const res = await reviewsApi.checkEligibility(id);
+      if (res.data?.success) {
+        setEligibility(res.data);
+      }
+    } catch {}
+  };
+
   useEffect(() => {
     if (id) {
       fetchBook();
+      fetchEligibility();
     }
-  }, [id]);
+  }, [id, isAuthenticated]);
 
   // Handle Borrow
   const handleBorrow = async () => {
@@ -159,7 +176,7 @@ export const BookDetails = () => {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Submit Review
+  // Submit or Update Review
   const handleSubmitReview = async (e) => {
     e.preventDefault();
     if (!isAuthenticated) {
@@ -170,15 +187,31 @@ export const BookDetails = () => {
 
     try {
       setSubmittingReview(true);
-      const res = await reviewsApi.add(book.id, {
-        rating: reviewRating,
-        review_text: reviewText
-      });
-      if (res.data?.success) {
-        toast.success('Your review and rating have been posted!');
-        setReviewText('');
-        fetchReviews();
-        fetchBook();
+      if (editingReviewId) {
+        const res = await reviewsApi.update(editingReviewId, {
+          rating: reviewRating,
+          review_text: reviewText
+        });
+        if (res.data?.success) {
+          toast.success('Your review has been updated!');
+          setEditingReviewId(null);
+          setReviewText('');
+          fetchReviews();
+          fetchBook();
+          fetchEligibility();
+        }
+      } else {
+        const res = await reviewsApi.add(book.id, {
+          rating: reviewRating,
+          review_text: reviewText
+        });
+        if (res.data?.success) {
+          toast.success('Your review and rating have been posted!');
+          setReviewText('');
+          fetchReviews();
+          fetchBook();
+          fetchEligibility();
+        }
       }
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to post review');
@@ -187,17 +220,53 @@ export const BookDetails = () => {
     }
   };
 
+  // Start editing a review
+  const handleStartEdit = (rev) => {
+    setEditingReviewId(rev.id);
+    setReviewRating(rev.rating);
+    setReviewText(rev.review_text);
+    const section = document.getElementById('review-form-section');
+    if (section) {
+      section.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  // Cancel edit mode
+  const handleCancelEdit = () => {
+    setEditingReviewId(null);
+    setReviewText('');
+    setReviewRating(5);
+  };
+
   // Delete Review
   const handleDeleteReview = async (reviewId) => {
     try {
       const res = await reviewsApi.delete(reviewId);
       if (res.data?.success) {
         toast.success('Review removed');
+        if (editingReviewId === reviewId) {
+          handleCancelEdit();
+        }
         fetchReviews();
         fetchBook();
+        fetchEligibility();
       }
     } catch {
       toast.error('Failed to delete review');
+    }
+  };
+
+  // Admin Moderate Review
+  const handleModerateReview = async (reviewId, newStatus) => {
+    try {
+      const res = await reviewsApi.moderate(reviewId, newStatus);
+      if (res.data?.success) {
+        toast.success(`Review #${reviewId} marked as ${newStatus}`);
+        fetchReviews();
+        fetchBook();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to moderate review');
     }
   };
 
@@ -451,60 +520,124 @@ export const BookDetails = () => {
           </div>
         </div>
 
-        {/* Submit Review Form */}
-        <form onSubmit={handleSubmitReview} className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-              Leave your rating & review:
-            </span>
-
-            {/* Interactive 5-Star Selector */}
-            <div className="flex items-center gap-1">
-              {[1, 2, 3, 4, 5].map((star) => (
-                <button
-                  type="button"
-                  key={star}
-                  onMouseEnter={() => setReviewHoverRating(star)}
-                  onMouseLeave={() => setReviewHoverRating(0)}
-                  onClick={() => setReviewRating(star)}
-                  className="p-1 text-slate-300 hover:text-amber-400 transition-colors"
-                >
-                  <Star
-                    className={`w-5 h-5 ${
-                      (reviewHoverRating || reviewRating) >= star
-                        ? 'fill-amber-400 text-amber-400'
-                        : 'text-slate-300 dark:text-slate-600'
-                    }`}
-                  />
-                </button>
-              ))}
-              <span className="text-xs font-bold text-amber-500 ml-2">
-                {reviewRating} of 5 Stars
-              </span>
+        {/* Review Form or Eligibility / Authentication State */}
+        <div id="review-form-section">
+          {!isAuthenticated ? (
+            <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-center space-y-3">
+              <MessageSquare className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Sign in to your student account to rate this volume and share your review.
+              </p>
+              <Button size="sm" variant="primary" onClick={() => navigate('/login')}>
+                Sign In to Review
+              </Button>
             </div>
-          </div>
+          ) : !isAdmin && eligibility && !eligibility.hasBorrowed ? (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-amber-500 mt-0.5 shrink-0" />
+              <div>
+                <h4 className="text-xs font-bold">Verified Reader Requirement</h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  Only students who have borrowed this title from the library are eligible to post ratings and reviews. Borrow this book to share your academic feedback!
+                </p>
+              </div>
+            </div>
+          ) : eligibility?.existingReview && !editingReviewId ? (
+            <div className="p-4 rounded-2xl bg-brand-500/10 border border-brand-500/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Check className="w-5 h-5 text-brand-600 dark:text-brand-400 shrink-0" />
+                <div>
+                  <span className="text-xs font-bold text-slate-900 dark:text-white">
+                    You have reviewed this book ({eligibility.existingReview.rating} / 5 Stars)
+                  </span>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 italic mt-0.5">
+                    "{eligibility.existingReview.review_text}"
+                  </p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                icon={Edit3}
+                onClick={() => handleStartEdit(eligibility.existingReview)}
+              >
+                Edit Review
+              </Button>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitReview} className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  {editingReviewId ? (
+                    <>
+                      <Edit3 className="w-3.5 h-3.5 text-brand-600" />
+                      <span>Editing your review:</span>
+                    </>
+                  ) : (
+                    <span>Leave your rating & review:</span>
+                  )}
+                </span>
 
-          <textarea
-            required
-            rows={3}
-            value={reviewText}
-            onChange={(e) => setReviewText(e.target.value)}
-            placeholder="Share your thoughts on this volume: clarity of arguments, practical examples, or study relevance..."
-            className="w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
-          />
+                {/* Interactive 5-Star Selector */}
+                <div className="flex items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      type="button"
+                      key={star}
+                      onMouseEnter={() => setReviewHoverRating(star)}
+                      onMouseLeave={() => setReviewHoverRating(0)}
+                      onClick={() => setReviewRating(star)}
+                      className="p-1 text-slate-300 hover:text-amber-400 transition-colors"
+                    >
+                      <Star
+                        className={`w-5 h-5 ${
+                          (reviewHoverRating || reviewRating) >= star
+                            ? 'fill-amber-400 text-amber-400'
+                            : 'text-slate-300 dark:text-slate-600'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="text-xs font-bold text-amber-500 ml-2">
+                    {reviewRating} of 5 Stars
+                  </span>
+                </div>
+              </div>
 
-          <div className="flex justify-end">
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              icon={Send}
-              isLoading={submittingReview}
-            >
-              Post Review
-            </Button>
-          </div>
-        </form>
+              <textarea
+                required
+                rows={3}
+                value={reviewText}
+                onChange={(e) => setReviewText(e.target.value)}
+                placeholder="Share your thoughts on this volume: clarity of arguments, practical examples, or study relevance..."
+                className="w-full p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+
+              <div className="flex items-center justify-end gap-2">
+                {editingReviewId && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    icon={X}
+                    onClick={handleCancelEdit}
+                  >
+                    Cancel
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  icon={editingReviewId ? Check : Send}
+                  isLoading={submittingReview}
+                >
+                  {editingReviewId ? 'Save Changes' : 'Post Review'}
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
 
         {/* Existing Reviews List */}
         <div className="space-y-4">
@@ -514,12 +647,13 @@ export const BookDetails = () => {
 
           {reviews.length === 0 ? (
             <p className="text-xs text-slate-400 py-4 italic">
-              No reviews posted yet for this title. Be the first student to review!
+              No reviews posted yet for this title. Be the first verified reader to review!
             </p>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {reviews.map((rev) => {
-                const canDelete = isAdmin || (user && user.id === rev.user_id);
+                const isAuthor = user && user.id === rev.user_id;
+                const canDelete = isAdmin || isAuthor;
 
                 return (
                   <div key={rev.id} className="py-4 first:pt-0 space-y-2">
@@ -529,17 +663,37 @@ export const BookDetails = () => {
                           {rev.user_name ? rev.user_name.charAt(0).toUpperCase() : 'U'}
                         </div>
                         <div>
-                          <span className="text-xs font-bold text-slate-900 dark:text-white">
-                            {rev.user_name || 'Student Member'}
-                          </span>
-                          <span className="text-[10px] text-slate-400 ml-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900 dark:text-white">
+                              {rev.user_name || 'Student Member'}
+                            </span>
+                            {isAuthor && (
+                              <span className="text-[10px] bg-brand-50 dark:bg-brand-900/40 text-brand-600 dark:text-brand-300 px-1.5 py-0.5 rounded font-semibold">
+                                You
+                              </span>
+                            )}
+                            {isAdmin && rev.status && (
+                              <span
+                                className={`text-[9px] uppercase px-1.5 py-0.2 rounded font-bold ${
+                                  rev.status === 'APPROVED'
+                                    ? 'bg-emerald-50 text-emerald-600'
+                                    : rev.status === 'PENDING'
+                                    ? 'bg-amber-50 text-amber-600'
+                                    : 'bg-rose-50 text-rose-600'
+                                }`}
+                              >
+                                {rev.status}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-slate-400">
                             {new Date(rev.created_at).toLocaleDateString()}
                           </span>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-0.5">
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-0.5 mr-2">
                           {[...Array(5)].map((_, i) => (
                             <Star
                               key={i}
@@ -551,6 +705,38 @@ export const BookDetails = () => {
                             />
                           ))}
                         </div>
+
+                        {/* Author Edit */}
+                        {isAuthor && (
+                          <button
+                            onClick={() => handleStartEdit(rev)}
+                            title="Edit your review"
+                            className="text-slate-400 hover:text-brand-600 transition-colors p-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {/* Admin Moderation Actions */}
+                        {isAdmin && rev.status !== 'APPROVED' && (
+                          <button
+                            onClick={() => handleModerateReview(rev.id, 'APPROVED')}
+                            title="Approve review"
+                            className="text-slate-400 hover:text-emerald-600 transition-colors p-1"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {isAdmin && rev.status !== 'REJECTED' && (
+                          <button
+                            onClick={() => handleModerateReview(rev.id, 'REJECTED')}
+                            title="Reject review"
+                            className="text-slate-400 hover:text-rose-600 transition-colors p-1"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
                         {canDelete && (
                           <button

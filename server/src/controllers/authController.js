@@ -172,7 +172,7 @@ const getMe = async (req, res, next) => {
 // PUT /api/auth/profile
 const updateProfile = async (req, res, next) => {
   try {
-    const { name, phone } = req.body;
+    const { name, phone, profile_image, profileImage } = req.body;
     const userId = req.user.id;
 
     if (!name || name.trim() === '') {
@@ -182,10 +182,19 @@ const updateProfile = async (req, res, next) => {
       });
     }
 
-    await query(
-      'UPDATE users SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?',
-      [name.trim(), phone || null, userId]
-    );
+    const imageToSave = profile_image !== undefined ? profile_image : (profileImage !== undefined ? profileImage : null);
+
+    if (imageToSave !== null) {
+      await query(
+        'UPDATE users SET name = ?, phone = ?, profile_image = ?, updated_at = NOW() WHERE id = ?',
+        [name.trim(), phone || null, imageToSave, userId]
+      );
+    } else {
+      await query(
+        'UPDATE users SET name = ?, phone = ?, updated_at = NOW() WHERE id = ?',
+        [name.trim(), phone || null, userId]
+      );
+    }
 
     const [updated] = await query(
       'SELECT id, name, email, phone, role, status, profile_image, created_at FROM users WHERE id = ?',
@@ -196,6 +205,54 @@ const updateProfile = async (req, res, next) => {
       success: true,
       message: 'Profile updated successfully',
       user: updated[0]
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/auth/profile/stats - Borrowing statistics for student profile
+const getProfileStats = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+
+    const [totalBorrows] = await query('SELECT COUNT(*) as count FROM transactions WHERE user_id = ?', [userId]);
+    const [currentlyBorrowed] = await query(
+      'SELECT COUNT(*) as count FROM transactions WHERE user_id = ? AND status IN ("ISSUED", "OVERDUE")',
+      [userId]
+    );
+    const [returnedBooks] = await query(
+      'SELECT COUNT(*) as count FROM transactions WHERE user_id = ? AND status = "RETURNED"',
+      [userId]
+    );
+    const [overdueBooks] = await query(
+      'SELECT COUNT(*) as count FROM transactions WHERE user_id = ? AND (status = "OVERDUE" OR (status = "ISSUED" AND due_date < CURRENT_DATE))',
+      [userId]
+    );
+    const [pendingFines] = await query(
+      'SELECT COALESCE(SUM(amount), 0) as total FROM fines WHERE user_id = ? AND status = "PENDING"',
+      [userId]
+    );
+    const [activeReservations] = await query(
+      'SELECT COUNT(*) as count FROM reservations WHERE user_id = ? AND status = "WAITING"',
+      [userId]
+    );
+    const [favoritesCount] = await query(
+      'SELECT COUNT(*) as count FROM favorites WHERE user_id = ?',
+      [userId]
+    );
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        totalBorrows: totalBorrows[0].count || 0,
+        currentlyBorrowed: currentlyBorrowed[0].count || 0,
+        returnedBooks: returnedBooks[0].count || 0,
+        overdueBooks: overdueBooks[0].count || 0,
+        pendingFines: parseFloat(pendingFines[0].total) || 0,
+        activeReservations: activeReservations[0].count || 0,
+        favoritesCount: favoritesCount[0].count || 0
+      }
     });
   } catch (error) {
     next(error);
@@ -261,5 +318,6 @@ module.exports = {
   login,
   getMe,
   updateProfile,
+  getProfileStats,
   changePassword
 };

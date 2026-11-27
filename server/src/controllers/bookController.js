@@ -906,10 +906,148 @@ const getBookQrCode = async (req, res, next) => {
   }
 };
 
+// GET /api/books/recommendations - Transparent database-driven recommendation engine
+const getPersonalizedRecommendations = async (req, res, next) => {
+  try {
+    const userId = req.user?.id || getUserIdFromReq(req);
+
+    const baseFields = `
+      b.id, b.title, b.isbn, b.author, b.publisher, b.publication_year, 
+      b.category_id, c.name as category_name, b.description, b.cover_image, 
+      b.total_copies, b.available_copies, b.shelf_location, b.language, b.book_format,
+      b.rating_avg, b.rating_count
+    `;
+
+    // 1. Popular Books (highest circulation count & high rating)
+    const [popularBooks] = await query(
+      `SELECT ${baseFields}, COUNT(t.id) as borrow_count
+       FROM books b
+       LEFT JOIN categories c ON b.category_id = c.id
+       LEFT JOIN transactions t ON b.id = t.book_id
+       GROUP BY b.id
+       ORDER BY borrow_count DESC, b.rating_avg DESC
+       LIMIT 8`
+    );
+
+    // 2. Recently Added Books
+    const [recentlyAdded] = await query(
+      `SELECT ${baseFields}
+       FROM books b
+       LEFT JOIN categories c ON b.category_id = c.id
+       ORDER BY b.created_at DESC
+       LIMIT 8`
+    );
+
+    // 3. Highly Rated Books (avg >= 4.5)
+    const [highlyRated] = await query(
+      `SELECT ${baseFields}
+       FROM books b
+       LEFT JOIN categories c ON b.category_id = c.id
+       WHERE b.rating_avg >= 4.5
+       ORDER BY b.rating_avg DESC, b.rating_count DESC
+       LIMIT 8`
+    );
+
+    let personalized = [];
+    let favoriteCategoryBooks = [];
+
+    if (userId) {
+      // Find user's favorite categories from favorites and loans
+      const [favCategories] = await query(
+        `SELECT DISTINCT b.category_id, c.name as category_name
+         FROM favorites f
+         JOIN books b ON f.book_id = b.id
+         JOIN categories c ON b.category_id = c.id
+         WHERE f.user_id = ?`,
+        [userId]
+      );
+
+      // Find user's borrowed categories and authors
+      const [borrowedStats] = await query(
+        `SELECT DISTINCT b.category_id, b.author
+         FROM transactions t
+         JOIN books b ON t.book_id = b.id
+         WHERE t.user_id = ?`,
+        [userId]
+      );
+
+      const categoryIds = [
+        ...new Set([
+          ...favCategories.map((c) => c.category_id),
+          ...borrowedStats.map((s) => s.category_id)
+        ])
+      ].filter(Boolean);
+
+      const authors = [...new Set(borrowedStats.map((s) => s.author))].filter(Boolean);
+
+      if (categoryIds.length > 0 || authors.length > 0) {
+        let conds = [];
+        let params = [userId];
+
+        if (categoryIds.length > 0) {
+          conds.push(`b.category_id IN (${categoryIds.map(() => '?').join(',')})`);
+          params.push(...categoryIds);
+        }
+        if (authors.length > 0) {
+          conds.push(`b.author IN (${authors.map(() => '?').join(',')})`);
+          params.push(...authors);
+        }
+
+        const [recs] = await query(
+          `SELECT ${baseFields}
+           FROM books b
+           LEFT JOIN categories c ON b.category_id = c.id
+           WHERE b.id NOT IN (SELECT book_id FROM transactions WHERE user_id = ?)
+             AND (${conds.join(' OR ')})
+           ORDER BY b.rating_avg DESC, b.available_copies DESC
+           LIMIT 8`,
+          params
+        );
+        personalized = recs;
+      }
+
+      if (favCategories.length > 0) {
+        const catIds = favCategories.map((c) => c.category_id);
+        const [catBooks] = await query(
+          `SELECT ${baseFields}
+           FROM books b
+           LEFT JOIN categories c ON b.category_id = c.id
+           WHERE b.category_id IN (${catIds.map(() => '?').join(',')})
+           ORDER BY b.rating_avg DESC, b.created_at DESC
+           LIMIT 8`,
+          catIds
+        );
+        favoriteCategoryBooks = catBooks;
+      }
+    }
+
+    // Fallback if user has no past activity or not logged in
+    if (personalized.length === 0) {
+      personalized = popularBooks.slice(0, 8);
+    }
+    if (favoriteCategoryBooks.length === 0) {
+      favoriteCategoryBooks = highlyRated.slice(0, 8);
+    }
+
+    res.status(200).json({
+      success: true,
+      personalized,
+      favoriteCategoryBooks,
+      popularBooks,
+      recentlyAdded,
+      highlyRated,
+      recommendationEngine: 'Transparent Database Circulation & Preference Analysis'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getAllBooks,
   getBookById,
   getDiscoverySections,
+  getPersonalizedRecommendations,
   getCatalogStats,
   createBook,
   bulkCreateBooks,

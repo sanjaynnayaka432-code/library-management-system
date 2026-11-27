@@ -6,6 +6,7 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth');
 
 // Public / Authenticated read routes
 router.get('/discovery', bookController.getDiscoverySections);
+router.get('/recommendations', bookController.getPersonalizedRecommendations);
 router.get('/catalog-stats', bookController.getCatalogStats);
 router.get('/', bookController.getAllBooks);
 router.get('/:id', bookController.getBookById);

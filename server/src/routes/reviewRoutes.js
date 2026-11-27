@@ -7,12 +7,17 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth');
 router.get('/', reviewController.getBookReviews);
 router.get('/book/:bookId', reviewController.getBookReviews);
 
-// Authenticated write & delete
+// Check review eligibility
+router.get('/book/:bookId/eligibility', authenticateToken, reviewController.checkReviewEligibility);
+
+// Authenticated write, update & delete
 router.post('/', authenticateToken, reviewController.addReview);
 router.post('/book/:bookId', authenticateToken, reviewController.addReview);
+router.put('/:id', authenticateToken, reviewController.updateReview);
 router.delete('/:id', authenticateToken, reviewController.deleteReview);
 
 // Admin moderation
+router.put('/:id/status', authenticateToken, requireAdmin, reviewController.moderateReview);
 router.get('/admin/all', authenticateToken, requireAdmin, reviewController.getAllReviewsAdmin);
 
 module.exports = router;

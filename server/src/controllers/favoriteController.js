@@ -4,21 +4,34 @@ const { query } = require('../config/db');
 const getFavorites = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { page = 1, limit = 20 } = req.query;
+    const { page = 1, limit = 20, search = '' } = req.query;
 
     const pageNum = Math.max(1, parseInt(page, 10));
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10)));
     const offset = (pageNum - 1) * limitNum;
 
+    let whereClause = 'f.user_id = ?';
+    let params = [userId];
+
+    if (search && search.trim()) {
+      whereClause += ' AND (b.title LIKE ? OR b.author LIKE ? OR b.isbn LIKE ? OR c.name LIKE ?)';
+      const term = `%${search.trim()}%`;
+      params.push(term, term, term, term);
+    }
+
     const [countRows] = await query(
-      'SELECT COUNT(*) as total FROM favorites WHERE user_id = ?',
-      [userId]
+      `SELECT COUNT(*) as total 
+       FROM favorites f
+       JOIN books b ON f.book_id = b.id
+       LEFT JOIN categories c ON b.category_id = c.id
+       WHERE ${whereClause}`,
+      params
     );
     const total = countRows[0].total;
 
     const [books] = await query(
       `SELECT 
-        b.id, b.title, b.isbn, b.author, b.publisher, b.publication_year, 
+        b.id, b.id as book_id, b.title, b.isbn, b.author, b.publisher, b.publication_year, 
         b.category_id, c.name as category_name, b.description, b.cover_image, 
         b.total_copies, b.available_copies, b.shelf_location, b.language, b.book_format,
         b.pages, b.rating_avg, b.rating_count, f.created_at as favorited_at,
@@ -26,10 +39,10 @@ const getFavorites = async (req, res, next) => {
        FROM favorites f
        JOIN books b ON f.book_id = b.id
        LEFT JOIN categories c ON b.category_id = c.id
-       WHERE f.user_id = ?
+       WHERE ${whereClause}
        ORDER BY f.created_at DESC
        LIMIT ? OFFSET ?`,
-      [userId, limitNum, offset]
+      [...params, limitNum, offset]
     );
 
     res.status(200).json({

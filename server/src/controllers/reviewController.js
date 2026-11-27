@@ -25,7 +25,7 @@ const updateBookRatingStats = async (bookId) => {
 // GET /api/books/:bookId/reviews or /api/reviews?bookId=...
 const getBookReviews = async (req, res, next) => {
   try {
-    const bookId = req.params.bookId || req.query.bookId;
+    const bookId = req.params.bookId || req.params.id || req.query.bookId;
 
     if (!bookId) {
       return res.status(400).json({ success: false, message: 'Book ID is required' });
@@ -66,8 +66,26 @@ const getBookReviews = async (req, res, next) => {
 const addReview = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const bookId = req.params.bookId || req.body.bookId;
+    const bookId = req.params.bookId || req.params.id || req.body.bookId;
     const { rating, review_text, reviewText } = req.body;
+
+    if (!bookId) {
+      return res.status(400).json({ success: false, message: 'Book ID is required' });
+    }
+
+    // Step 2 Requirement: Only eligible students who have borrowed the book should be allowed to review it
+    if (req.user.role === 'STUDENT') {
+      const [borrowHistory] = await query(
+        'SELECT id FROM transactions WHERE user_id = ? AND book_id = ?',
+        [userId, bookId]
+      );
+      if (borrowHistory.length === 0) {
+        return res.status(403).json({
+          success: false,
+          message: 'Only readers who have borrowed this book are eligible to leave a review and rating.'
+        });
+      }
+    }
 
     const ratingVal = parseInt(rating, 10);
     if (isNaN(ratingVal) || ratingVal < 1 || ratingVal > 5) {
@@ -79,32 +97,158 @@ const addReview = async (req, res, next) => {
 
     const text = (review_text || reviewText || '').trim();
 
-    // Check if user already reviewed this book (one review per user per book)
+    // Check if user already reviewed this book (prevent duplicate reviews from the same student)
     const [existing] = await query(
       'SELECT id FROM reviews WHERE user_id = ? AND book_id = ?',
       [userId, bookId]
     );
 
     if (existing.length > 0) {
-      await query(
-        `UPDATE reviews 
-         SET rating = ?, review_text = ?, status = 'APPROVED', updated_at = NOW() 
-         WHERE id = ?`,
-        [ratingVal, text, existing[0].id]
-      );
-    } else {
-      await query(
-        `INSERT INTO reviews (user_id, book_id, rating, review_text, status, created_at)
-         VALUES (?, ?, ?, ?, 'APPROVED', NOW())`,
-        [userId, bookId, ratingVal, text]
-      );
+      return res.status(400).json({
+        success: false,
+        message: 'You have already reviewed this book. You can edit your existing review instead.'
+      });
     }
+
+    const [insertRes] = await query(
+      `INSERT INTO reviews (user_id, book_id, rating, review_text, status, created_at)
+       VALUES (?, ?, ?, ?, 'APPROVED', NOW())`,
+      [userId, bookId, ratingVal, text]
+    );
+    const reviewId = insertRes.insertId;
 
     await updateBookRatingStats(bookId);
 
     res.status(201).json({
       success: true,
-      message: 'Review submitted successfully!'
+      message: 'Review submitted successfully!',
+      reviewId,
+      review: {
+        id: reviewId,
+        bookId,
+        rating: ratingVal,
+        reviewText: text
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/reviews/:id - Edit own review
+const updateReview = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user.id;
+    const isAdmin = req.user.role === 'ADMIN';
+    const { rating, review_text, reviewText } = req.body;
+
+    const [reviews] = await query('SELECT * FROM reviews WHERE id = ?', [id]);
+    if (reviews.length === 0) {
+      return res.status(404).json({ success: false, message: 'Review not found' });
+    }
+
+    const review = reviews[0];
+    if (!isAdmin && review.user_id !== userId) {
+      return res.status(403).json({
+        success: false,
+        message: 'You are not authorized to edit this review'
+      });
+    }
+
+    const ratingVal = rating !== undefined ? parseInt(rating, 10) : review.rating;
+    if (isNaN(ratingVal) || ratingVal < 1 || ratingVal > 5) {
+      return res.status(400).json({
+        success: false,
+        message: 'Rating must be an integer between 1 and 5 stars'
+      });
+    }
+
+    const text = review_text !== undefined ? review_text : (reviewText !== undefined ? reviewText : review.review_text);
+
+    await query(
+      'UPDATE reviews SET rating = ?, review_text = ?, updated_at = NOW() WHERE id = ?',
+      [ratingVal, (text || '').trim(), id]
+    );
+
+    await updateBookRatingStats(review.book_id);
+
+    res.status(200).json({
+      success: true,
+      message: 'Review updated successfully',
+      review: {
+        id: parseInt(id, 10),
+        bookId: review.book_id,
+        rating: ratingVal,
+        reviewText: (text || '').trim()
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// GET /api/reviews/book/:bookId/eligibility - Check if student can review
+const checkReviewEligibility = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const bookId = req.params.bookId || req.params.id || req.query.bookId;
+
+    if (!bookId) {
+      return res.status(400).json({ success: false, message: 'Book ID is required' });
+    }
+
+    if (req.user.role === 'ADMIN') {
+      return res.status(200).json({ success: true, eligible: true, hasBorrowed: true });
+    }
+
+    const [loans] = await query(
+      'SELECT id, status, issue_date FROM transactions WHERE user_id = ? AND book_id = ?',
+      [userId, bookId]
+    );
+
+    const [existingReview] = await query(
+      'SELECT id, rating, review_text, created_at FROM reviews WHERE user_id = ? AND book_id = ?',
+      [userId, bookId]
+    );
+
+    const hasBorrowed = loans.length > 0;
+
+    res.status(200).json({
+      success: true,
+      eligible: hasBorrowed,
+      hasBorrowed,
+      existingReview: existingReview[0] || null
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// PUT /api/reviews/:id/status - Admin moderation
+const moderateReview = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+
+    if (!['APPROVED', 'PENDING', 'REJECTED'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be APPROVED, PENDING, or REJECTED'
+      });
+    }
+
+    const [reviews] = await query('SELECT * FROM reviews WHERE id = ?', [id]);
+    if (reviews.length === 0) {
+      return res.status(404).json({ success: false, message: 'Review not found' });
+    }
+
+    await query('UPDATE reviews SET status = ?, updated_at = NOW() WHERE id = ?', [status, id]);
+    await updateBookRatingStats(reviews[0].book_id);
+
+    res.status(200).json({
+      success: true,
+      message: `Review #${id} status changed to ${status}`
     });
   } catch (error) {
     next(error);
@@ -170,6 +314,9 @@ const getAllReviewsAdmin = async (req, res, next) => {
 module.exports = {
   getBookReviews,
   addReview,
+  updateReview,
   deleteReview,
+  checkReviewEligibility,
+  moderateReview,
   getAllReviewsAdmin
 };

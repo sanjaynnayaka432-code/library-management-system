@@ -72,6 +72,9 @@ const processOverdueLoans = async () => {
       }
     }
 
+    // Also check for loans approaching due date within 2 days
+    await processUpcomingDueLoans();
+
     return {
       success: true,
       overdueCount: overdueLoans.length,
@@ -87,7 +90,44 @@ const processOverdueLoans = async () => {
   }
 };
 
+/**
+ * Detect loans due within the next 2 days and send 'Due Date Approaching' reminder
+ */
+const processUpcomingDueLoans = async () => {
+  try {
+    const [upcomingLoans] = await query(
+      `SELECT t.id, t.user_id, t.due_date, b.title as book_title
+       FROM transactions t
+       JOIN books b ON t.book_id = b.id
+       WHERE t.return_date IS NULL
+         AND t.status = 'ISSUED'
+         AND t.due_date >= CURDATE()
+         AND t.due_date <= DATE_ADD(CURDATE(), INTERVAL 2 DAY)`
+    );
+
+    let remindersSent = 0;
+    for (const loan of upcomingLoans) {
+      const dueFormatted = new Date(loan.due_date).toISOString().split('T')[0];
+      const message = `Reminder: Your borrowed book "${loan.book_title}" (Tx #${loan.id}) is due on ${dueFormatted}. Please plan to return or renew it to avoid late fines.`;
+
+      const notifId = await createNotification(
+        loan.user_id,
+        'Due Date Approaching',
+        message,
+        'WARNING'
+      );
+      if (notifId) remindersSent++;
+    }
+
+    return { success: true, remindersSent };
+  } catch (error) {
+    console.error('[CirculationService] Error processing upcoming due loans:', error.message);
+    return { success: false, error: error.message };
+  }
+};
+
 module.exports = {
-  processOverdueLoans
+  processOverdueLoans,
+  processUpcomingDueLoans
 };
 

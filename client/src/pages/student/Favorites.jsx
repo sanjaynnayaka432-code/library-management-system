@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Heart, Search, BookOpen, BookmarkCheck, ArrowRight, Sparkles, MapPin } from 'lucide-react';
+import { Heart, Search, BookOpen, BookmarkCheck, ArrowRight, Sparkles, MapPin, X } from 'lucide-react';
 import { favoritesApi, transactionsApi, reservationsApi } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
 import Card from '../../components/common/Card';
@@ -16,13 +16,14 @@ export const Favorites = () => {
 
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
   const [pagination, setPagination] = useState({ page: 1, limit: 12, total: 0, totalPages: 1 });
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
-  const fetchFavorites = async (page = 1) => {
+  const fetchFavorites = async (page = 1, search = searchTerm) => {
     try {
       setLoading(true);
-      const res = await favoritesApi.getAll({ page, limit: 12 });
+      const res = await favoritesApi.getAll({ page, limit: 12, search });
       if (res.data?.success) {
         setFavorites(res.data.favorites || []);
         setPagination(res.data.pagination || { page: 1, limit: 12, total: 0, totalPages: 1 });
@@ -35,8 +36,11 @@ export const Favorites = () => {
   };
 
   useEffect(() => {
-    fetchFavorites(1);
-  }, []);
+    const timer = setTimeout(() => {
+      fetchFavorites(1, searchTerm);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
 
   const handleRemoveFavorite = async (bookId, title) => {
     try {
@@ -104,6 +108,26 @@ export const Favorites = () => {
         >
           Explore Full Catalog
         </Button>
+      </div>
+
+      {/* Search Bar */}
+      <div className="relative max-w-md">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          value={searchTerm}
+          onChange={(e) => setSearchTerm(e.target.value)}
+          placeholder="Search saved titles, authors, categories..."
+          className="w-full pl-10 pr-10 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brand-500 shadow-sm"
+        />
+        {searchTerm && (
+          <button
+            onClick={() => setSearchTerm('')}
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {loading ? (

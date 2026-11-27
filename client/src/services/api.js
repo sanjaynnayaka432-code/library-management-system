@@ -41,6 +41,7 @@ export const authApi = {
   register: (data) => api.post('/auth/register', data),
   getMe: () => api.get('/auth/me'),
   updateProfile: (data) => api.put('/auth/profile', data),
+  getProfileStats: () => api.get('/auth/profile/stats'),
   changePassword: (data) => api.put('/auth/change-password', data),
 };
 
@@ -49,6 +50,7 @@ export const booksApi = {
   getAll: (params) => api.get('/books', { params }),
   getById: (id) => api.get(`/books/${id}`),
   getDiscovery: () => api.get('/books/discovery'),
+  getRecommendations: () => api.get('/books/recommendations'),
   getCatalogStats: () => api.get('/books/catalog-stats'),
   create: (data) => api.post('/books', data),
   bulkCreate: (data) => api.post('/books/bulk', data),
@@ -106,7 +108,10 @@ export const favoritesApi = {
 export const reviewsApi = {
   getByBook: (bookId) => api.get(`/books/${bookId}/reviews`),
   add: (bookId, data) => api.post(`/books/${bookId}/reviews`, data),
+  update: (id, data) => api.put(`/reviews/${id}`, data),
   delete: (id) => api.delete(`/reviews/${id}`),
+  checkEligibility: (bookId) => api.get(`/reviews/book/${bookId}/eligibility`),
+  moderate: (id, status) => api.put(`/reviews/${id}/status`, { status }),
   getAllAdmin: () => api.get('/reviews/admin/all'),
 };
 

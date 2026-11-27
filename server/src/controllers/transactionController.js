@@ -284,6 +284,8 @@ const getAllTransactions = async (req, res, next) => {
       search = '', 
       userId = '', 
       bookId = '', 
+      startDate = '',
+      endDate = '',
       page = 1, 
       limit = 15 
     } = req.query;
@@ -295,7 +297,7 @@ const getAllTransactions = async (req, res, next) => {
     let whereClauses = [];
     let params = [];
 
-    // If requester is a student, restrict to their own transactions
+    // If requester is a student, strictly restrict to their own transactions
     if (req.user && req.user.role === 'STUDENT') {
       whereClauses.push('t.user_id = ?');
       params.push(req.user.id);
@@ -318,10 +320,20 @@ const getAllTransactions = async (req, res, next) => {
       }
     }
 
+    if (startDate) {
+      whereClauses.push('t.issue_date >= ?');
+      params.push(startDate);
+    }
+
+    if (endDate) {
+      whereClauses.push('t.issue_date <= ?');
+      params.push(endDate);
+    }
+
     if (search.trim()) {
-      whereClauses.push('(u.name LIKE ? OR u.email LIKE ? OR b.title LIKE ? OR b.isbn LIKE ?)');
+      whereClauses.push('(u.name LIKE ? OR u.email LIKE ? OR b.title LIKE ? OR b.author LIKE ? OR b.isbn LIKE ?)');
       const term = `%${search.trim()}%`;
-      params.push(term, term, term, term);
+      params.push(term, term, term, term, term);
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
@@ -341,12 +353,15 @@ const getAllTransactions = async (req, res, next) => {
         t.id, t.user_id, t.book_id, t.issue_date, t.due_date, t.return_date, 
         t.status, t.fine_amount, t.renewal_count, t.created_at,
         u.name as student_name, u.email as student_email, u.phone as student_phone,
-        b.title as book_title, b.isbn, b.cover_image, b.shelf_location,
+        b.title as book_title, b.author, b.isbn, b.cover_image, b.shelf_location,
+        c.name as category_name,
         DATEDIFF(CURRENT_DATE, t.due_date) as days_overdue,
-        DATEDIFF(t.due_date, CURRENT_DATE) as days_remaining
+        DATEDIFF(t.due_date, CURRENT_DATE) as days_remaining,
+        DATEDIFF(COALESCE(t.return_date, CURRENT_DATE), t.issue_date) as loan_duration_days
        FROM transactions t
        JOIN users u ON t.user_id = u.id
        JOIN books b ON t.book_id = b.id
+       LEFT JOIN categories c ON b.category_id = c.id
        ${whereSql}
        ORDER BY t.created_at DESC
        LIMIT ? OFFSET ?`,
