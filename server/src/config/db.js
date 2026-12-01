@@ -65,9 +65,74 @@ const initDatabase = async () => {
         INSERT INTO settings (setting_key, setting_value, description)
         VALUES 
           ('max_renewal_limit', '2', 'Maximum number of times a book loan can be renewed'),
-          ('renewal_period_days', '14', 'Loan extension period in days for each renewal')
+          ('renewal_period_days', '14', 'Loan extension period in days for each renewal'),
+          ('max_books_per_student', '5', 'Maximum number of books a student can borrow concurrently'),
+          ('borrowing_period_days', '14', 'Standard borrowing loan duration in days'),
+          ('fine_rate_per_day', '5.00', 'Daily overdue penalty assessed per book in INR'),
+          ('reservation_hold_days', '3', 'Hold period for reserved returned books in days'),
+          ('library_contact_email', 'library@librax.edu', 'Institutional contact email for circulation and inquiries'),
+          ('library_contact_phone', '+91 98765 43210', 'Circulation desk helpline phone number'),
+          ('notification_email_enabled', 'true', 'Enable or disable outgoing notification alerts')
         ON DUPLICATE KEY UPDATE description = VALUES(description);
       `);
+
+      // Phase 4 Tables: audit_logs & announcements
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          admin_id INT NOT NULL,
+          action VARCHAR(100) NOT NULL,
+          entity_type VARCHAR(50) NOT NULL,
+          entity_id INT DEFAULT NULL,
+          description TEXT NOT NULL,
+          ip_address VARCHAR(45) DEFAULT NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY (admin_id) REFERENCES users(id) ON DELETE CASCADE,
+          INDEX idx_audit_admin (admin_id),
+          INDEX idx_audit_action (action),
+          INDEX idx_audit_entity (entity_type, entity_id),
+          INDEX idx_audit_date (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      `);
+
+      await connection.query(`
+        CREATE TABLE IF NOT EXISTS announcements (
+          id INT AUTO_INCREMENT PRIMARY KEY,
+          title VARCHAR(255) NOT NULL,
+          content TEXT NOT NULL,
+          priority ENUM('LOW', 'MEDIUM', 'HIGH', 'URGENT') DEFAULT 'MEDIUM',
+          target_audience ENUM('ALL', 'STUDENTS', 'STAFF') DEFAULT 'ALL',
+          status ENUM('DRAFT', 'PUBLISHED', 'ARCHIVED') DEFAULT 'PUBLISHED',
+          publish_date DATETIME DEFAULT NULL,
+          expiry_date DATETIME DEFAULT NULL,
+          created_by INT NOT NULL,
+          created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE,
+          INDEX idx_ann_status (status),
+          INDEX idx_ann_audience (target_audience),
+          INDEX idx_ann_created (created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+      `);
+
+      // Phase 6: Ensure performance indexes exist safely
+      const indexSpecs = [
+        { table: 'books', name: 'idx_books_author', cols: '(author)' },
+        { table: 'books', name: 'idx_books_avail', cols: '(available_copies)' },
+        { table: 'books', name: 'idx_books_created', cols: '(created_at)' },
+        { table: 'fines', name: 'idx_fines_trans', cols: '(transaction_id)' },
+        { table: 'transactions', name: 'idx_trans_user_status', cols: '(user_id, status)' }
+      ];
+      for (const idx of indexSpecs) {
+        const [idxRows] = await connection.query(
+          `SELECT COUNT(*) as cnt FROM information_schema.STATISTICS 
+           WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = ?`,
+          [dbConfig.database, idx.table, idx.name]
+        );
+        if (idxRows[0].cnt === 0) {
+          await connection.query(`ALTER TABLE ${idx.table} ADD INDEX ${idx.name} ${idx.cols}`);
+        }
+      }
     } catch (migErr) {
       console.warn('[Database] Phase 2 migration warning:', migErr.message);
     }

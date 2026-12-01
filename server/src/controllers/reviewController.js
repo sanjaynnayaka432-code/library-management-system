@@ -1,4 +1,5 @@
 const { query } = require('../config/db');
+const { parsePositiveInt } = require('../utils/validators');
 
 // Helper to recalculate and update book's rating average and count
 const updateBookRatingStats = async (bookId) => {
@@ -25,10 +26,10 @@ const updateBookRatingStats = async (bookId) => {
 // GET /api/books/:bookId/reviews or /api/reviews?bookId=...
 const getBookReviews = async (req, res, next) => {
   try {
-    const bookId = req.params.bookId || req.params.id || req.query.bookId;
+    const bookId = parsePositiveInt(req.params.bookId || req.params.id || req.query.bookId);
 
     if (!bookId) {
-      return res.status(400).json({ success: false, message: 'Book ID is required' });
+      return res.status(400).json({ success: false, message: 'Valid Book ID is required' });
     }
 
     const [reviews] = await query(
@@ -66,11 +67,16 @@ const getBookReviews = async (req, res, next) => {
 const addReview = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const bookId = req.params.bookId || req.params.id || req.body.bookId;
-    const { rating, review_text, reviewText } = req.body;
+    const bookId = parsePositiveInt(req.params.bookId || req.params.id || (req.body || {}).bookId);
+    const { rating, review_text, reviewText } = req.body || {};
 
     if (!bookId) {
-      return res.status(400).json({ success: false, message: 'Book ID is required' });
+      return res.status(400).json({ success: false, message: 'Valid Book ID is required' });
+    }
+
+    const rawText = review_text !== undefined ? review_text : reviewText;
+    if (rawText !== undefined && rawText !== null && (typeof rawText !== 'string' || rawText.trim().length > 2000)) {
+      return res.status(400).json({ success: false, message: 'Review text must be a string up to 2000 characters' });
     }
 
     // Step 2 Requirement: Only eligible students who have borrowed the book should be allowed to review it
@@ -138,10 +144,18 @@ const addReview = async (req, res, next) => {
 // PUT /api/reviews/:id - Edit own review
 const updateReview = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid review ID' });
+    }
     const userId = req.user.id;
     const isAdmin = req.user.role === 'ADMIN';
-    const { rating, review_text, reviewText } = req.body;
+    const { rating, review_text, reviewText } = req.body || {};
+
+    const rawText = review_text !== undefined ? review_text : reviewText;
+    if (rawText !== undefined && rawText !== null && (typeof rawText !== 'string' || rawText.trim().length > 2000)) {
+      return res.status(400).json({ success: false, message: 'Review text must be a string up to 2000 characters' });
+    }
 
     const [reviews] = await query('SELECT * FROM reviews WHERE id = ?', [id]);
     if (reviews.length === 0) {

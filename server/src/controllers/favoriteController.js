@@ -1,21 +1,19 @@
 const { query } = require('../config/db');
+const { parsePositiveInt, parsePagination } = require('../utils/validators');
 
 // GET /api/favorites - Get current student's favorite books
 const getFavorites = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { page = 1, limit = 20, search = '' } = req.query;
-
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10)));
-    const offset = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, offset } = parsePagination(page, limit, 20, 100);
 
     let whereClause = 'f.user_id = ?';
     let params = [userId];
 
-    if (search && search.trim()) {
+    if (typeof search === 'string' && search.trim()) {
       whereClause += ' AND (b.title LIKE ? OR b.author LIKE ? OR b.isbn LIKE ? OR c.name LIKE ?)';
-      const term = `%${search.trim()}%`;
+      const term = `%${search.trim().slice(0, 100)}%`;
       params.push(term, term, term, term);
     }
 
@@ -65,10 +63,15 @@ const getFavorites = async (req, res, next) => {
 const toggleFavorite = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const bookId = req.params.bookId || req.body.bookId;
+    const bookId = parsePositiveInt(req.params.bookId || (req.body || {}).bookId);
 
     if (!bookId) {
-      return res.status(400).json({ success: false, message: 'Book ID is required' });
+      return res.status(400).json({ success: false, message: 'Valid Book ID is required' });
+    }
+
+    const [books] = await query('SELECT id FROM books WHERE id = ?', [bookId]);
+    if (books.length === 0) {
+      return res.status(404).json({ success: false, message: 'Book not found' });
     }
 
     const [existing] = await query(
@@ -105,7 +108,10 @@ const toggleFavorite = async (req, res, next) => {
 const removeFavorite = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { bookId } = req.params;
+    const bookId = parsePositiveInt(req.params.bookId);
+    if (!bookId) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
 
     await query('DELETE FROM favorites WHERE user_id = ? AND book_id = ?', [userId, bookId]);
 
@@ -123,7 +129,10 @@ const removeFavorite = async (req, res, next) => {
 const checkFavorite = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { bookId } = req.params;
+    const bookId = parsePositiveInt(req.params.bookId);
+    if (!bookId) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
 
     const [rows] = await query(
       'SELECT id FROM favorites WHERE user_id = ? AND book_id = ?',

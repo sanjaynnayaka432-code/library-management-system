@@ -1,4 +1,5 @@
 const { query } = require('../config/db');
+const { parsePositiveInt } = require('../utils/validators');
 
 // GET /api/categories
 const getAllCategories = async (req, res, next) => {
@@ -37,12 +38,12 @@ const getAllCategories = async (req, res, next) => {
 // POST /api/categories
 const createCategory = async (req, res, next) => {
   try {
-    const { name, description } = req.body;
+    const { name, description } = req.body || {};
 
-    if (!name || name.trim() === '') {
+    if (!name || typeof name !== 'string' || name.trim() === '' || name.trim().length > 100) {
       return res.status(400).json({
         success: false,
-        message: 'Category name is required'
+        message: 'Category name is required and cannot exceed 100 characters'
       });
     }
 
@@ -77,13 +78,16 @@ const createCategory = async (req, res, next) => {
 // PUT /api/categories/:id
 const updateCategory = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { name, description } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid category ID' });
+    }
+    const { name, description } = req.body || {};
 
-    if (!name || name.trim() === '') {
+    if (!name || typeof name !== 'string' || name.trim() === '' || name.trim().length > 100) {
       return res.status(400).json({
         success: false,
-        message: 'Category name is required'
+        message: 'Category name is required and cannot exceed 100 characters'
       });
     }
 
@@ -126,7 +130,10 @@ const updateCategory = async (req, res, next) => {
 // DELETE /api/categories/:id
 const deleteCategory = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid category ID' });
+    }
 
     // Check if books are assigned
     const [bookCount] = await query('SELECT COUNT(*) as count FROM books WHERE category_id = ?', [id]);

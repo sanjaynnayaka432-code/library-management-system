@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import {
   BookOpen,
   ArrowLeft,
@@ -27,7 +27,11 @@ import {
   AlertCircle,
   Edit3,
   ShieldCheck,
-  RotateCcw
+  RotateCcw,
+  Globe,
+  ExternalLink,
+  Eye,
+  Upload
 } from 'lucide-react';
 import { booksApi, reservationsApi, transactionsApi, favoritesApi, reviewsApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -37,16 +41,21 @@ import Button from '../components/common/Button';
 import Badge from '../components/common/Badge';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import QrModal from '../components/common/QrModal';
+import BookCover from '../components/common/BookCover';
+import AdminImportBookModal from '../components/common/AdminImportBookModal';
 
 export const BookDetails = () => {
-  const { id } = useParams();
+  const { id, externalId } = useParams();
+  const isExternalRoute = Boolean(externalId);
   const navigate = useNavigate();
+  const location = useLocation();
   const { user, isAdmin, isAuthenticated } = useAuth();
   const toast = useToast();
 
   const [book, setBook] = useState(null);
   const [loading, setLoading] = useState(true);
   const [isQrOpen, setIsQrOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isFav, setIsFav] = useState(false);
 
@@ -66,22 +75,44 @@ export const BookDetails = () => {
   const fetchBook = async () => {
     try {
       setLoading(true);
-      const res = await booksApi.getById(id);
-      if (res.data?.success) {
-        setBook(res.data.book);
-        setIsFav(Boolean(res.data.book.is_favorite));
-        setReviews(res.data.book.reviews || []);
+      if (isExternalRoute) {
+        const res = await booksApi.globalDetails(decodeURIComponent(externalId));
+        if (res.data?.success) {
+          const extBook = res.data.book;
+          setBook(extBook);
+          if (extBook.localBookId) {
+            const localRes = await booksApi.getById(extBook.localBookId).catch(() => null);
+            if (localRes?.data?.success) {
+              setIsFav(Boolean(localRes.data.book.is_favorite));
+              setReviews(localRes.data.book.reviews || []);
+            }
+          }
+          return;
+        }
+      } else {
+        const res = await booksApi.getById(id);
+        if (res.data?.success) {
+          setBook(res.data.book);
+          setIsFav(Boolean(res.data.book.is_favorite));
+          setReviews(res.data.book.reviews || []);
+        }
       }
     } catch {
-      toast.error('Book not found or failed to load');
+      if (isExternalRoute && location.state?.externalBook) {
+        setBook(location.state.externalBook);
+      } else {
+        toast.error('Book not found or failed to load');
+      }
     } finally {
       setLoading(false);
     }
   };
 
   const fetchReviews = async () => {
+    const localId = !isExternalRoute ? id : book?.localBookId;
+    if (!localId) return;
     try {
-      const res = await reviewsApi.getByBook(id);
+      const res = await reviewsApi.getByBook(localId);
       if (res.data?.success) {
         setReviews(res.data.reviews || []);
       }
@@ -89,9 +120,10 @@ export const BookDetails = () => {
   };
 
   const fetchEligibility = async () => {
-    if (!isAuthenticated) return;
+    const localId = !isExternalRoute ? id : book?.localBookId;
+    if (!isAuthenticated || !localId) return;
     try {
-      const res = await reviewsApi.checkEligibility(id);
+      const res = await reviewsApi.checkEligibility(localId);
       if (res.data?.success) {
         setEligibility(res.data);
       }
@@ -99,14 +131,23 @@ export const BookDetails = () => {
   };
 
   useEffect(() => {
-    if (id) {
+    if (id || externalId) {
       fetchBook();
+      if (id) fetchEligibility();
+    }
+  }, [id, externalId, isAuthenticated]);
+
+  useEffect(() => {
+    if (isExternalRoute && book?.localBookId) {
       fetchEligibility();
     }
-  }, [id, isAuthenticated]);
+  }, [book?.localBookId, isAuthenticated]);
 
-  // Handle Borrow
+  const effectiveLocalId = !isExternalRoute ? book?.id : book?.localBookId;
+
+  // Handle Borrow (Strictly only for local inventory books)
   const handleBorrow = async () => {
+    if (!effectiveLocalId) return;
     if (!isAuthenticated) {
       toast.info('Please sign in to borrow books');
       navigate('/login');
@@ -115,7 +156,7 @@ export const BookDetails = () => {
 
     try {
       setBorrowing(true);
-      const res = await transactionsApi.borrow({ bookId: book.id });
+      const res = await transactionsApi.borrow({ bookId: effectiveLocalId });
       if (res.data?.success) {
         toast.success(res.data.message || `Successfully borrowed "${book.title}"!`);
         fetchBook();
@@ -127,8 +168,9 @@ export const BookDetails = () => {
     }
   };
 
-  // Handle Reserve
+  // Handle Reserve (Strictly only for local inventory books)
   const handleReserve = async () => {
+    if (!effectiveLocalId) return;
     if (!isAuthenticated) {
       toast.info('Please sign in to reserve books');
       navigate('/login');
@@ -137,7 +179,7 @@ export const BookDetails = () => {
 
     try {
       setReserving(true);
-      const res = await reservationsApi.create({ bookId: book.id });
+      const res = await reservationsApi.create({ bookId: effectiveLocalId });
       if (res.data?.success) {
         toast.success(res.data.message || `Reserved "${book.title}". You will be notified once returned!`);
         fetchBook();
@@ -151,6 +193,10 @@ export const BookDetails = () => {
 
   // Toggle Favorite
   const handleToggleFavorite = async () => {
+    if (!effectiveLocalId) {
+      toast.info('Only books in our local library catalog can be added to Favorites.');
+      return;
+    }
     if (!isAuthenticated) {
       toast.info('Please sign in to save favorites');
       navigate('/login');
@@ -158,7 +204,7 @@ export const BookDetails = () => {
     }
 
     try {
-      const res = await favoritesApi.toggle(book.id);
+      const res = await favoritesApi.toggle(effectiveLocalId);
       if (res.data?.success) {
         setIsFav(res.data.isFavorite);
         toast.success(res.data.isFavorite ? 'Saved to favorites ❤️' : 'Removed from favorites');
@@ -291,11 +337,15 @@ export const BookDetails = () => {
   }
 
   const isAvailable = Number(book.available_copies) > 0;
+  const isInLocalLibrary = Boolean(effectiveLocalId);
+  const categoriesList = Array.isArray(book.categories) && book.categories.length > 0
+    ? book.categories
+    : (book.category_name ? [book.category_name] : []);
 
   return (
     <div className="space-y-8 max-w-5xl mx-auto animate-fade-in pb-16">
       {/* Top Navigation & Action Toolbar */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Button
           variant="outline"
           size="sm"
@@ -305,7 +355,7 @@ export const BookDetails = () => {
           Back
         </Button>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
@@ -315,53 +365,128 @@ export const BookDetails = () => {
             {copied ? 'Copied' : 'Share'}
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            icon={QrCode}
-            onClick={() => setIsQrOpen(true)}
-          >
-            Tag & QR
-          </Button>
+          {isInLocalLibrary && book.qrCodeUrl && (
+            <Button
+              variant="outline"
+              size="sm"
+              icon={QrCode}
+              onClick={() => setIsQrOpen(true)}
+            >
+              Tag & QR
+            </Button>
+          )}
 
-          <Button
-            variant={isFav ? 'primary' : 'outline'}
-            size="sm"
-            icon={Heart}
-            onClick={handleToggleFavorite}
-            className={isFav ? 'bg-rose-500 hover:bg-rose-600 text-white border-transparent' : 'text-rose-500'}
-          >
-            {isFav ? 'Favorited' : 'Favorite'}
-          </Button>
+          {isInLocalLibrary && (
+            <Button
+              variant={isFav ? 'primary' : 'outline'}
+              size="sm"
+              icon={Heart}
+              onClick={handleToggleFavorite}
+              className={isFav ? 'bg-rose-500 hover:bg-rose-600 text-white border-transparent' : 'text-rose-500'}
+            >
+              {isFav ? 'Favorited' : 'Add to Favorites'}
+            </Button>
+          )}
+
+          {isAdmin && !isInLocalLibrary && (
+            <Button
+              variant="primary"
+              size="sm"
+              icon={Upload}
+              onClick={() => setIsImportModalOpen(true)}
+            >
+              Import to Library Catalog
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Ownership & Availability Banner */}
+      <div
+        className={`p-4 rounded-2xl border backdrop-blur-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+          isInLocalLibrary
+            ? isAvailable
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+              : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+            : 'bg-indigo-500/10 border-indigo-500/30 text-indigo-900 dark:text-indigo-200'
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          {isInLocalLibrary ? (
+            isAvailable ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+            ) : (
+              <Clock className="w-5 h-5 text-amber-500 shrink-0" />
+            )
+          ) : (
+            <Globe className="w-5 h-5 text-indigo-500 shrink-0" />
+          )}
+          <div>
+            <p className="font-bold text-sm">
+              {isInLocalLibrary
+                ? isAvailable
+                  ? 'Available in LibXVerse Library'
+                  : 'In LibXVerse Library (Currently Checked Out)'
+                : 'Not Available in Our Library — External Book Listing'}
+            </p>
+            <p className="text-[11px] opacity-80 mt-0.5">
+              {isInLocalLibrary
+                ? `${book.available_copies} of ${book.total_copies} physical copies held in campus inventory${book.shelf_location ? ` (${book.shelf_location})` : ''}.`
+                : `Discovered via ${book.source || 'Global Catalog'}. External listings are for worldwide discovery and preview; only books registered in local inventory can be borrowed.`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {book.previewAvailable && (
+            <span className="px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-700 dark:text-cyan-300 font-bold text-[10px] uppercase tracking-wider">
+              Preview Available
+            </span>
+          )}
+          {!isInLocalLibrary && book.source && (
+            <span className="px-2.5 py-1 rounded-full bg-white/60 dark:bg-white/10 border border-white/40 dark:border-white/15 font-bold text-[10px] uppercase tracking-wider">
+              Source: {book.source}
+            </span>
+          )}
         </div>
       </div>
 
       {/* Main Book Profile Card */}
-      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xl overflow-hidden">
+      <div className="glass-card rounded-3xl overflow-hidden">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 p-6 sm:p-10">
           {/* Left Column: Book Cover & Quick Status */}
           <div className="md:col-span-4 flex flex-col items-center">
             <div className="relative aspect-[3/4] w-full max-w-[280px] rounded-2xl overflow-hidden shadow-2xl border border-slate-200/60 dark:border-slate-800 group">
-              <img
+              <BookCover
                 src={book.cover_image}
                 alt={book.title}
-                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                className="group-hover:scale-105 transition-transform duration-500"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
 
-              <div className="absolute top-3 left-3">
-                <Badge
-                  variant={isAvailable ? 'success' : 'danger'}
-                  size="sm"
-                  className="shadow-md backdrop-blur-md font-bold"
-                >
-                  {isAvailable ? `${book.available_copies} of ${book.total_copies} Available` : 'Currently Checked Out'}
-                </Badge>
+              <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
+                {isInLocalLibrary ? (
+                  <Badge
+                    variant={isAvailable ? 'success' : 'danger'}
+                    size="sm"
+                    className="shadow-md backdrop-blur-md font-bold"
+                  >
+                    {isAvailable ? `${book.available_copies} of ${book.total_copies} Available` : 'Checked Out'}
+                  </Badge>
+                ) : (
+                  <Badge
+                    variant="info"
+                    size="sm"
+                    className="shadow-md backdrop-blur-md font-bold"
+                  >
+                    External Listing
+                  </Badge>
+                )}
               </div>
             </div>
 
             {/* Shelf Location Pin Callout */}
-            {book.shelf_location && (
+            {isInLocalLibrary && book.shelf_location && (
               <div className="w-full max-w-[280px] mt-4 p-3.5 rounded-2xl bg-brand-500/10 dark:bg-brand-500/5 border border-brand-500/20 text-center">
                 <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-brand-600 dark:text-brand-400">
                   <MapPin className="w-4 h-4 text-brand-500" />
@@ -378,12 +503,22 @@ export const BookDetails = () => {
           <div className="md:col-span-8 flex flex-col justify-between">
             <div className="space-y-4">
               <div>
-                <span className="text-xs font-extrabold uppercase tracking-widest text-brand-600 dark:text-brand-400">
-                  {book.category_name}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                  {categoriesList.slice(0, 4).map((cat, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-0.5 rounded-full bg-brand-500/10 border border-brand-500/20 text-[10px] font-extrabold uppercase tracking-wider text-brand-600 dark:text-brand-400"
+                    >
+                      {cat}
+                    </span>
+                  ))}
+                </div>
                 <h1 className="text-2xl sm:text-3xl font-display font-black text-slate-900 dark:text-white tracking-tight mt-1">
                   {book.title}
                 </h1>
+                {book.subtitle && (
+                  <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">{book.subtitle}</p>
+                )}
                 <p className="text-sm font-semibold text-slate-600 dark:text-slate-300 mt-1">
                   by <span className="text-slate-900 dark:text-white font-bold">{book.author}</span>
                 </p>
@@ -393,16 +528,19 @@ export const BookDetails = () => {
               <div className="flex flex-wrap items-center gap-4 py-2 border-y border-slate-100 dark:border-slate-800 text-xs">
                 <div className="flex items-center gap-1.5 font-bold text-amber-500">
                   <Star className="w-4 h-4 fill-amber-400 text-amber-400" />
-                  <span className="text-slate-900 dark:text-white">{Number(book.rating_avg || 4.5).toFixed(1)}</span>
-                  <span className="text-slate-400 font-normal">({book.rating_count || reviews.length} reviews)</span>
+                  <span className="text-slate-900 dark:text-white">{book.rating_avg ? Number(book.rating_avg).toFixed(1) : 'N/A'}</span>
+                  <span className="text-slate-400 font-normal">({book.rating_count || reviews.length} ratings)</span>
                 </div>
 
-                <span className="text-slate-300 dark:text-slate-700">•</span>
-
-                <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
-                  <BookMarked className="w-4 h-4 text-indigo-500" />
-                  <span>Borrowed <strong className="text-slate-900 dark:text-white">{book.borrow_count || 0}</strong> times</span>
-                </div>
+                {isInLocalLibrary && (
+                  <>
+                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                    <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
+                      <BookMarked className="w-4 h-4 text-indigo-500" />
+                      <span>Borrowed <strong className="text-slate-900 dark:text-white">{book.borrow_count || 0}</strong> times</span>
+                    </div>
+                  </>
+                )}
 
                 {Number(book.waiting_reservations_count) > 0 && (
                   <>
@@ -415,11 +553,27 @@ export const BookDetails = () => {
                 )}
               </div>
 
-              {/* Technical Specifications Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              {/* Complete Technical Specifications Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">ISBN</span>
-                  <p className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5">{book.isbn}</p>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">ISBN-13</span>
+                  <p className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                    {book.isbn13 || (book.isbn && book.isbn.length >= 13 ? book.isbn : '—')}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-slate-400">ISBN-10</span>
+                  <p className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                    {book.isbn10 || (book.isbn && book.isbn.length === 10 ? book.isbn : '—')}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Published</span>
+                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {book.publishedDate || book.publication_year || 'N/A'}
+                  </p>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
@@ -428,13 +582,17 @@ export const BookDetails = () => {
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Format</span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">{book.book_format || 'Paperback'}</p>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Page Count</span>
+                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                    {book.pageCount || book.pages ? `${book.pageCount || book.pages} pages` : 'N/A'}
+                  </p>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
-                  <span className="text-[10px] uppercase font-bold text-slate-400">Published</span>
-                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">{book.publication_year || 'N/A'}</p>
+                  <span className="text-[10px] uppercase font-bold text-slate-400">Source / Format</span>
+                  <p className="font-bold text-slate-800 dark:text-slate-200 mt-0.5 truncate">
+                    {isInLocalLibrary ? (book.book_format || 'Paperback') : (book.source || 'External')}
+                  </p>
                 </div>
               </div>
 
@@ -443,8 +601,8 @@ export const BookDetails = () => {
                 <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-1.5">
                   About this Work
                 </h3>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {book.description || 'No detailed abstract provided for this library catalog item.'}
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                  {book.description ? book.description.replace(/<[^>]+>/g, '') : 'No detailed abstract provided for this volume.'}
                 </p>
               </div>
 
@@ -457,8 +615,8 @@ export const BookDetails = () => {
 
             {/* Action Bar */}
             <div className="mt-8 pt-5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3">
-              {isAvailable ? (
-                <>
+              {isInLocalLibrary ? (
+                isAvailable ? (
                   <Button
                     variant="primary"
                     size="lg"
@@ -469,13 +627,7 @@ export const BookDetails = () => {
                   >
                     Borrow Book
                   </Button>
-                  <span className="text-xs text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" />
-                    Ready for immediate checkout (Due in 14 days)
-                  </span>
-                </>
-              ) : (
-                <>
+                ) : (
                   <Button
                     variant="primary"
                     size="lg"
@@ -486,17 +638,56 @@ export const BookDetails = () => {
                   >
                     Reserve this Book
                   </Button>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-rose-500">Currently unavailable.</span> Join the queue to receive an instant hold notice when returned.
-                  </div>
-                </>
+                )
+              ) : (
+                isAdmin && (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    icon={Upload}
+                    onClick={() => setIsImportModalOpen(true)}
+                  >
+                    Import to LibXVerse Catalog
+                  </Button>
+                )
+              )}
+
+              {book.previewLink && (
+                <a
+                  href={book.previewLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/30 transition-all"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Preview Book</span>
+                </a>
+              )}
+
+              {book.infoLink && (
+                <a
+                  href={book.infoLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl text-xs font-semibold glass-panel hover:bg-white/90 dark:hover:bg-dark-800 text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-white/10 transition-all"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Find on {book.source || 'External Source'}</span>
+                </a>
+              )}
+
+              {isInLocalLibrary && !isAvailable && (
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  <span className="font-semibold text-rose-500">Currently unavailable.</span> Join the queue to receive an instant hold notice when returned.
+                </div>
               )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Reviews & Ratings Section (Section 9) */}
+      {/* Reviews & Ratings Section (for Local Library Catalog Books) */}
+      {isInLocalLibrary && (
       <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xl p-6 sm:p-10 space-y-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
           <div>
@@ -760,6 +951,7 @@ export const BookDetails = () => {
           )}
         </div>
       </div>
+      )}
 
       {/* QR Modal */}
       {isQrOpen && (
@@ -768,6 +960,22 @@ export const BookDetails = () => {
           onClose={() => setIsQrOpen(false)}
           book={book}
           qrCodeUrl={book.qrCodeUrl}
+        />
+      )}
+
+      {/* Admin Import Modal */}
+      {isAdmin && (
+        <AdminImportBookModal
+          isOpen={isImportModalOpen}
+          onClose={() => setIsImportModalOpen(false)}
+          book={book}
+          onSuccess={(imported) => {
+            if (imported?.id) {
+              navigate(`/books/${imported.id}`);
+            } else {
+              fetchBook();
+            }
+          }}
         />
       )}
     </div>

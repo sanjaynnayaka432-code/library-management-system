@@ -19,7 +19,9 @@ import {
   X,
   Sparkles,
   Database,
-  History
+  History,
+  Megaphone,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -45,6 +47,8 @@ export const Sidebar = ({ isOpen, onClose }) => {
     { name: 'Reservations', path: '/admin/reservations', icon: CalendarClock },
     { name: 'Fines & Dues', path: '/admin/fines', icon: Receipt },
     { name: 'Reports & Audits', path: '/admin/reports', icon: BarChart3 },
+    { name: 'Announcements', path: '/admin/announcements', icon: Megaphone },
+    { name: 'Audit Trail', path: '/admin/audit-logs', icon: ShieldCheck },
     { name: 'Notifications', path: '/admin/notifications', icon: Bell },
     { name: 'System Settings', path: '/admin/settings', icon: Settings },
   ];

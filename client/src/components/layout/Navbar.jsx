@@ -30,7 +30,7 @@ import Logo from '../common/Logo';
 import Badge from '../common/Badge';
 
 export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
-  const { user, logout, isAdmin } = useAuth();
+  const { user, logout, isAdmin, isAuthenticated } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const toast = useToast();
   const navigate = useNavigate();
@@ -44,6 +44,7 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
   const profileRef = useRef(null);
 
   const fetchNotifications = async () => {
+    if (!isAuthenticated) return;
     try {
       const res = await notificationsApi.getAll();
       if (res.data?.success) {
@@ -56,10 +57,15 @@ export const Navbar = ({ onToggleSidebar, isSidebarOpen }) => {
   };
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setNotifications([]);
+      setUnreadCount(0);
+      return;
+    }
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 20000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isAuthenticated]);
 
   useEffect(() => {
     const handleClickOutside = (e) => {

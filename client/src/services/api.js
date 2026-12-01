@@ -52,6 +52,10 @@ export const booksApi = {
   getDiscovery: () => api.get('/books/discovery'),
   getRecommendations: () => api.get('/books/recommendations'),
   getCatalogStats: () => api.get('/books/catalog-stats'),
+  globalSearch: (params) => api.get('/books/global/search', { params }),
+  globalSuggestions: (q) => api.get('/books/global/suggestions', { params: { q } }),
+  globalDetails: (externalId) => api.get(`/books/global/details/${encodeURIComponent(externalId)}`),
+  importGlobal: (data) => api.post('/books/global/import', data),
   create: (data) => api.post('/books', data),
   bulkCreate: (data) => api.post('/books/bulk', data),
   update: (id, data) => api.put(`/books/${id}`, data),
@@ -74,6 +78,7 @@ export const studentsApi = {
   create: (data) => api.post('/students', data),
   update: (id, data) => api.put(`/students/${id}`, data),
   toggleStatus: (id) => api.put(`/students/${id}/toggle-status`),
+  updateStatus: (id, status) => api.put(`/students/${id}/status`, { status }),
 };
 
 // Transactions endpoints
@@ -119,7 +124,7 @@ export const reviewsApi = {
 export const finesApi = {
   getAll: (params) => api.get('/fines', { params }),
   getStats: () => api.get('/fines/stats'),
-  payFine: (id) => api.put(`/fines/${id}/pay`),
+  payFine: (id, data = {}) => api.put(`/fines/${id}/pay`, data),
 };
 
 // Notifications endpoints
@@ -137,7 +142,27 @@ export const dashboardApi = {
 // Reports endpoints
 export const reportsApi = {
   getReports: (params) => api.get('/reports', { params }),
-  export: () => api.get('/reports/export'),
+  getAnalytics: (params) => api.get('/reports/analytics', { params }),
+  export: (params) => api.get('/reports/export', { params, responseType: 'blob' }),
+  exportReport: (type, params) => api.get(`/reports/export/${type}`, { 
+    params, 
+    responseType: params?.format === 'json' ? 'json' : 'blob' 
+  }),
+};
+
+// Announcements endpoints
+export const announcementsApi = {
+  getAll: (params) => api.get('/announcements', { params }),
+  getById: (id) => api.get(`/announcements/${id}`),
+  create: (data) => api.post('/announcements', data),
+  update: (id, data) => api.put(`/announcements/${id}`, data),
+  delete: (id) => api.delete(`/announcements/${id}`),
+};
+
+// Audit logs endpoints
+export const auditLogsApi = {
+  getAll: (params) => api.get('/audit-logs', { params }),
+  getStats: () => api.get('/audit-logs/stats'),
 };
 
 // Settings endpoints

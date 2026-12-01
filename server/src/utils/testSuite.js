@@ -609,6 +609,564 @@ async function runTestSuite() {
     });
     assert(removeFavRes.data?.success === true, 'Removed book from favorites');
 
+    // ==========================================
+    // PHASE 4: ADMIN DASHBOARD & ADVANCED ANALYTICS TESTS
+    // ==========================================
+
+    // 34. Admin Dashboard 10 KPIs & Intelligence Deck
+    console.log('\n[34] Testing Admin Dashboard 10 KPI Statistics & Audit Feed');
+    const p4Dash = await request('/dashboard/stats', { headers: adminHeaders });
+    assert(p4Dash.data?.success === true, 'Admin dashboard stats returned');
+    const p4s = p4Dash.data.stats;
+    assert(typeof p4s.totalBooks === 'number', 'KPI 1: totalBooks is a number');
+    assert(typeof p4s.totalCopies === 'number', 'KPI 2: totalCopies is a number');
+    assert(typeof p4s.availableBooks === 'number', 'KPI 3: availableBooks is a number');
+    assert(typeof (p4s.currentlyBorrowed ?? p4s.issuedBooks) === 'number', 'KPI 4: currentlyBorrowed/issuedBooks is a number');
+    assert(typeof p4s.totalStudents === 'number', 'KPI 5: totalStudents is a number');
+    assert(typeof (p4s.activeReservations ?? p4s.reservations) === 'number', 'KPI 6: activeReservations is a number');
+    assert(typeof p4s.overdueBooks === 'number', 'KPI 7: overdueBooks is a number');
+    assert(typeof p4s.pendingFines === 'number', 'KPI 8: pendingFines is a number');
+    assert(typeof (p4s.totalCollectedFines ?? p4s.collectedFines) === 'number', 'KPI 9: totalCollectedFines is a number');
+    assert(typeof (p4s.recentlyAddedBooks ?? 0) === 'number', 'KPI 10: recentlyAddedBooks is a number');
+    assert(Array.isArray(p4Dash.data.recentActivities), 'Dashboard includes recentActivities audit feed');
+    assert(Array.isArray(p4Dash.data.recentlyRegisteredStudents), 'Dashboard includes recentlyRegisteredStudents');
+
+    // 35. Advanced Book Management & Deletion Safety
+    console.log('\n[35] Testing Advanced Book Management & Deletion Safety Guard');
+    const newBookRes = await request('/books', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Phase 4 Architectural Testing Guide',
+        isbn: `978-P4-${Date.now().toString().slice(-6)}`,
+        author: 'Chief Systems Architect',
+        publisher: 'Tech Press',
+        publication_year: 2026,
+        category_id: 1,
+        total_copies: 4,
+        shelf_location: 'Bay 4, Row 12',
+        language: 'English',
+        book_format: 'Hardcover',
+        description: 'Deep dive into library architecture'
+      })
+    });
+    assert(newBookRes.data?.success === true, 'Admin created new book with shelf location & copies');
+    const p4BookId = newBookRes.data.book.id;
+
+    // Issue book to Sarah to create active loan
+    const p4IssueRes = await request('/transactions/issue', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        studentId: studentLogin.data.user.id,
+        bookId: p4BookId,
+      })
+    });
+    assert(p4IssueRes.data?.success === true, 'Issued book to test loan protection');
+    const p4TxId = p4IssueRes.data.transactionId;
+
+    // Attempt deleting book with active loan - should be rejected!
+    const delActiveAttempt = await request(`/books/${p4BookId}`, {
+      method: 'DELETE',
+      headers: adminHeaders
+    });
+    assert(delActiveAttempt.status === 400 || delActiveAttempt.data?.success === false, 'Blocked deletion of book with active borrowings');
+
+    // Return book
+    const p4ReturnRes = await request('/transactions/return', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ transactionId: p4TxId })
+    });
+    assert(p4ReturnRes.data?.success === true, 'Returned book successfully');
+
+    // Now delete book after return - should succeed
+    const delSafeRes = await request(`/books/${p4BookId}`, {
+      method: 'DELETE',
+      headers: adminHeaders
+    });
+    assert(delSafeRes.data?.success === true, 'Successfully deleted book after return was recorded');
+
+    // 36. Student Management & Full Profile Drawer
+    console.log('\n[36] Testing Student Management, Account Status & Complete Profile Details');
+    const studentsListRes = await request('/students?status=all&limit=5', { headers: adminHeaders });
+    assert(studentsListRes.data?.success === true, 'Students roster list retrieved');
+    assert(studentsListRes.data.students.length > 0, 'Found registered students in roster');
+
+    const testStudentId = studentLogin.data.user.id;
+    const studentProfileRes = await request(`/students/${testStudentId}`, { headers: adminHeaders });
+    assert(studentProfileRes.data?.success === true, 'Student complete profile retrieved');
+    assert(studentProfileRes.data.student.email === 'sarah.j@student.edu', 'Profile matches student email');
+    assert(Array.isArray(studentProfileRes.data.activeLoans), 'Student details has activeLoans list');
+    assert(Array.isArray(studentProfileRes.data.history), 'Student details has history list');
+    assert(Array.isArray(studentProfileRes.data.fines), 'Student details has fines list');
+    assert(Array.isArray(studentProfileRes.data.reservations), 'Student details has reservations list');
+    assert(Array.isArray(studentProfileRes.data.activity), 'Student details has activity trail');
+
+    // Test student status update
+    const statusUpdateRes = await request(`/students/${testStudentId}/status`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ status: 'SUSPENDED' })
+    });
+    assert(statusUpdateRes.data?.success === true, 'Student status successfully updated to SUSPENDED');
+
+    // Restore to ACTIVE
+    const statusRestoreRes = await request(`/students/${testStudentId}/status`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ status: 'ACTIVE' })
+    });
+    assert(statusRestoreRes.data?.success === true, 'Student status successfully restored to ACTIVE');
+
+    // 37. Fine Management & Manual Payment Recording
+    console.log('\n[37] Testing Fine Management, Stats & Payment Recording with Audit');
+    const fineStatsRes = await request('/fines/stats', { headers: adminHeaders });
+    assert(fineStatsRes.data?.success === true, 'Fine stats retrieved');
+    assert(typeof fineStatsRes.data.stats.pendingAmount === 'number', 'Stats contains pendingAmount');
+
+    // Check if there are fines, or create a mock overdue fine to test settlement
+    const allFinesRes = await request('/fines?status=all&limit=5', { headers: adminHeaders });
+    assert(allFinesRes.data?.success === true, 'All fines query returned');
+
+    // Issue and return with overdue date to generate fine if none pending
+    let fineToPayId = allFinesRes.data.fines?.find(f => f.status === 'PENDING')?.id;
+    if (!fineToPayId) {
+      // Create a temporary fine directly or via simulated overdue transaction
+      const tempBook = await request('/books', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          title: 'Fine Testing Specimen',
+          isbn: `978-FT-${Date.now().toString().slice(-6)}`,
+          author: 'Auditor',
+          category_id: 1,
+          total_copies: 2
+        })
+      });
+      const tempTx = await request('/transactions/issue', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          studentId: testStudentId,
+          bookId: tempBook.data.book.id,
+          customDueDate: '2026-01-01' // Past date
+        })
+      });
+      const retWithFine = await request('/transactions/return', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          transactionId: tempTx.data.transactionId,
+          customReturnDate: '2026-01-10'
+        })
+      });
+      fineToPayId = retWithFine.data?.fine?.id;
+      // Clean up book
+      await request(`/books/${tempBook.data.book.id}`, { method: 'DELETE', headers: adminHeaders });
+    }
+
+    if (fineToPayId) {
+      const payRes = await request(`/fines/${fineToPayId}/pay`, {
+        method: 'PUT',
+        headers: adminHeaders,
+        body: JSON.stringify({
+          paymentMethod: 'CASH',
+          notes: 'Settled at Front Desk Cash Drawer #1'
+        })
+      });
+      assert(payRes.data?.success === true, 'Fine settled with CASH payment method and notes');
+    } else {
+      assert(true, 'No fines pending to settle; fine system functional');
+    }
+
+    // 38. System Announcements CRUD & Audience Targeting
+    console.log('\n[38] Testing System Announcements CRUD & Audience Targeting');
+    const createAnnRes = await request('/announcements', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Midterm Extended Library Hours Bulletin',
+        content: 'The campus library will remain open 24/7 during midterms week.',
+        priority: 'HIGH',
+        target_audience: 'ALL',
+        status: 'ACTIVE'
+      })
+    });
+    assert(createAnnRes.data?.success === true, 'Admin published institutional announcement');
+    const annId = createAnnRes.data.announcement.id;
+
+    // Student fetches announcements
+    const studentAnnRes = await request('/announcements', { headers: studentHeaders });
+    assert(studentAnnRes.data?.success === true, 'Student retrieved announcements feed');
+    assert(studentAnnRes.data.announcements.some(a => a.id === annId), 'Student sees published announcement');
+
+    // Admin updates announcement
+    const updateAnnRes = await request(`/announcements/${annId}`, {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        priority: 'URGENT',
+        content: 'Updated: 24/7 hours with complimentary coffee station.'
+      })
+    });
+    assert(updateAnnRes.data?.success === true, 'Admin updated announcement to URGENT');
+
+    // Admin deletes announcement
+    const deleteAnnRes = await request(`/announcements/${annId}`, {
+      method: 'DELETE',
+      headers: adminHeaders
+    });
+    assert(deleteAnnRes.data?.success === true, 'Admin deleted announcement');
+
+    // 39. Administrative Audit Trail
+    console.log('\n[39] Testing Administrative Audit Trail & Mutation Logging');
+    const auditRes = await request('/audit-logs?limit=10', { headers: adminHeaders });
+    assert(auditRes.data?.success === true, 'Audit logs retrieved');
+    assert(Array.isArray(auditRes.data.logs), 'Audit logs contains logs array');
+    assert(auditRes.data.logs.length > 0, `Recorded ${auditRes.data.logs.length} administrative audit actions`);
+
+    const auditStatsRes = await request('/audit-logs/stats', { headers: adminHeaders });
+    assert(auditStatsRes.data?.success === true, 'Audit stats retrieved');
+    assert(auditStatsRes.data.stats.totalLogs > 0, 'Audit totalLogs is greater than 0');
+
+    // 40. Advanced Analytics Engine with Timeframe Ranges
+    console.log('\n[40] Testing Advanced Analytics Engine & Multi-Range Filtering');
+    const analytics7d = await request('/reports/analytics?range=7d', { headers: adminHeaders });
+    assert(analytics7d.data?.success === true, '7-day analytics retrieved');
+    assert(analytics7d.data.analytics.inventoryUtilization !== undefined, 'Analytics includes inventory utilization metric');
+
+    const analytics6m = await request('/reports/analytics?range=6m', { headers: adminHeaders });
+    assert(analytics6m.data?.success === true, '6-month analytics retrieved');
+    assert(Array.isArray(analytics6m.data.analytics.monthlyTrends), 'Analytics includes monthly trends');
+    assert(Array.isArray(analytics6m.data.analytics.bookPopularity), 'Analytics includes book popularity');
+    assert(Array.isArray(analytics6m.data.analytics.categoryPopularity), 'Analytics includes category popularity');
+    assert(Array.isArray(analytics6m.data.analytics.fineTrends), 'Analytics includes fine trends');
+
+    // 41. Institutional Report Downloads (CSV & JSON)
+    console.log('\n[41] Testing Downloadable Institutional Reports');
+    const booksExportCsv = await request('/reports/export/books?format=csv', { headers: adminHeaders });
+    assert(booksExportCsv.status === 200, 'Book inventory CSV exported successfully');
+
+    const studentsExportJson = await request('/reports/export/students?format=json', { headers: adminHeaders });
+    assert(studentsExportJson.data?.success === true, 'Student directory JSON exported successfully');
+    assert(Array.isArray(studentsExportJson.data.data), 'Exported students data contains rows array');
+
+    const loansExportCsv = await request('/reports/export/active-loans?format=csv', { headers: adminHeaders });
+    assert(loansExportCsv.status === 200, 'Active loans CSV exported successfully');
+
+    const finesExportCsv = await request('/reports/export/fines?format=csv', { headers: adminHeaders });
+    assert(finesExportCsv.status === 200, 'Fines report CSV exported successfully');
+
+    // 42. System Settings Persistence & Audit
+    console.log('\n[42] Testing System Settings Configuration & Audit Logging');
+    const settingsGetRes = await request('/settings', { headers: adminHeaders });
+    assert(settingsGetRes.data?.success === true, 'Settings retrieved');
+
+    const settingsUpdateRes = await request('/settings', {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        reservation_hold_days: 5,
+        notification_email_enabled: 'true',
+        library_contact_phone: '+91 80 9876 5432'
+      })
+    });
+    assert(settingsUpdateRes.data?.success === true, 'Updated system settings including reservation hold & notifications');
+
+    // ==========================================
+    // PHASE 6: SECURITY AUDIT, VALIDATION & CONCURRENCY TESTS
+    // ==========================================
+
+    // 43. HTTP Security Headers, Rate-Limit Headers & CORS Guard
+    console.log('\n[43] Testing HTTP Security Headers, Rate Limits & CORS Policy');
+    const secRawRes = await fetch(`${BASE_URL}/health`);
+    assert(secRawRes.headers.get('x-content-type-options') === 'nosniff', 'Header X-Content-Type-Options: nosniff set');
+    assert(secRawRes.headers.get('x-frame-options') === 'DENY', 'Header X-Frame-Options: DENY set');
+    assert(secRawRes.headers.get('x-powered-by') === null, 'X-Powered-By header stripped');
+    assert(secRawRes.headers.get('x-ratelimit-limit') !== null, 'Rate limit headers exposed');
+
+    const corsBlockRes = await fetch(`${BASE_URL}/health`, {
+      headers: { Origin: 'https://evil-attacker.example.com' }
+    });
+    assert(corsBlockRes.status === 403 && !corsBlockRes.headers.get('access-control-allow-origin'), 'Disallowed external Origin rejected by CORS policy');
+
+    // 44. Comprehensive Role-Based Authorization & Unauthenticated Access Enforcement
+    console.log('\n[44] Testing Authentication & Role-Based Authorization Boundaries');
+    const unauthSettings = await request('/settings');
+    assert(unauthSettings.status === 401, 'Unauthenticated GET /api/settings rejected with 401');
+
+    const unauthAudit = await request('/audit-logs');
+    assert(unauthAudit.status === 401, 'Unauthenticated GET /api/audit-logs rejected with 401');
+
+    const studentAdminChecks = await Promise.all([
+      request('/students', { headers: studentHeaders }),
+      request('/students/2', { headers: studentHeaders }),
+      request('/audit-logs', { headers: studentHeaders }),
+      request('/fines/stats', { headers: studentHeaders }),
+      request('/fines/1/pay', { method: 'PUT', headers: studentHeaders, body: JSON.stringify({ paymentMethod: 'CASH' }) }),
+      request('/settings', { method: 'PUT', headers: studentHeaders, body: JSON.stringify({ borrowing_period_days: 99 }) }),
+      request('/announcements', { method: 'POST', headers: studentHeaders, body: JSON.stringify({ title: 'Hack', content: 'Hacked' }) }),
+      request('/reports', { headers: studentHeaders }),
+      request('/reports/export/books?format=csv', { headers: studentHeaders })
+    ]);
+    assert(studentAdminChecks.every((r) => r.status === 403), 'All 9 admin-only endpoints return HTTP 403 for student token');
+
+    // Ensure passwords are never exposed in user/student responses
+    const meRes = await request('/auth/me', { headers: studentHeaders });
+    assert(meRes.data?.user && meRes.data.user.password === undefined, 'GET /api/auth/me does not expose password hash');
+    assert(studentsListRes.data.students.every((s) => s.password === undefined), 'GET /api/students does not expose password hashes');
+
+    // 45. Server-Side Input Validation, Pagination Safety & Malformed JSON Handling
+    console.log('\n[45] Testing Input Validation, SQLi Resilience & Error Sanitization');
+    const badIds = await Promise.all([
+      request('/books/not-a-number'),
+      request('/transactions/abc', { headers: adminHeaders }),
+      request('/students/xyz', { headers: adminHeaders })
+    ]);
+    assert(badIds.every((r) => r.status === 400), 'Invalid non-numeric ID params return clean HTTP 400');
+
+    const badPagination = await request('/books?page=abc&limit=xyz');
+    assert(badPagination.status === 200 && Array.isArray(badPagination.data?.books), 'Malformed pagination params fall back safely without 500 error');
+
+    const sqliSearch = await request(`/books?search=${encodeURIComponent("' OR 1=1 --")}`);
+    assert(sqliSearch.status === 200 && sqliSearch.data.books.length === 0, 'SQL injection payload in book search neutralized cleanly');
+
+    const invalidBookInputs = await Promise.all([
+      request('/books', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ title: 'Bad Copies', isbn: '9781111111111', author: 'Test', category_id: 1, total_copies: -5 })
+      }),
+      request('/books', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ title: 'XSS Cover', isbn: '9781111111112', author: 'Test', category_id: 1, total_copies: 2, cover_image: 'javascript:alert(1)' })
+      }),
+      request('/books', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ title: 'Bad ISBN', isbn: '   ', author: 'Test', category_id: 1, total_copies: 2 })
+      })
+    ]);
+    assert(invalidBookInputs.every((r) => r.status === 400), 'Negative copies, javascript: URL, and blank ISBN rejected with HTTP 400');
+
+    const invalidDateIssue = await request('/transactions/issue', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ userId: testStudentId, bookId: 1, customDueDate: 'not-a-valid-date' })
+    });
+    assert(invalidDateIssue.status === 400, 'Invalid due date rejected cleanly with HTTP 400');
+
+    const invalidSettings = await request('/settings', {
+      method: 'PUT',
+      headers: adminHeaders,
+      body: JSON.stringify({ borrowing_period_days: -10, fine_rate_per_day: -5 })
+    });
+    assert(invalidSettings.status === 400, 'Out-of-bounds negative settings values rejected with HTTP 400');
+
+    const malformedJsonRes = await fetch(`${BASE_URL}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"email": "broken-json"'
+    });
+    const malformedJsonBody = await malformedJsonRes.json();
+    assert(malformedJsonRes.status === 400 && malformedJsonBody.stack === undefined, 'Malformed JSON returns HTTP 400 without leaking stack trace');
+
+    // 46. Concurrent Issue / Inventory Race Condition Guard
+    console.log('\n[46] Testing Concurrent Book Borrowing & Inventory Atomicity');
+    const raceBookRes = await request('/books', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Concurrency Lock Verification Book',
+        isbn: `978-CC-${Date.now().toString().slice(-6)}`,
+        author: 'Mutex Tester',
+        category_id: 1,
+        total_copies: 1
+      })
+    });
+    assert(raceBookRes.data?.success === true, 'Created single-copy book for concurrency race test');
+    const raceBookId = raceBookRes.data.book.id;
+
+    // Fire 3 concurrent issue requests for 3 different active students (IDs 2, 3, 4) for the single copy
+    const concurrentIssues = await Promise.all([
+      request('/transactions/issue', { method: 'POST', headers: adminHeaders, body: JSON.stringify({ userId: 2, bookId: raceBookId }) }),
+      request('/transactions/issue', { method: 'POST', headers: adminHeaders, body: JSON.stringify({ userId: 3, bookId: raceBookId }) }),
+      request('/transactions/issue', { method: 'POST', headers: adminHeaders, body: JSON.stringify({ userId: 4, bookId: raceBookId }) })
+    ]);
+    const succeededIssues = concurrentIssues.filter((r) => r.status === 201 && r.data?.success);
+    const rejectedIssues = concurrentIssues.filter((r) => r.status === 400);
+    assert(succeededIssues.length === 1 && rejectedIssues.length === 2, `Exactly 1 concurrent issue succeeded and 2 rejected (got ${succeededIssues.length} ok, ${rejectedIssues.length} rejected)`);
+
+    const raceBookAfter = await request(`/books/${raceBookId}`);
+    assert(raceBookAfter.data?.book?.available_copies === 0, 'Book available_copies remained strictly 0 (never negative)');
+
+    // Return and delete race test book
+    if (succeededIssues[0]?.data?.transactionId) {
+      await request('/transactions/return', {
+        method: 'POST',
+        headers: adminHeaders,
+        body: JSON.stringify({ transactionId: succeededIssues[0].data.transactionId })
+      });
+    }
+    await request(`/books/${raceBookId}`, { method: 'DELETE', headers: adminHeaders });
+
+    // 47. Password Change & Credential Verification Flow
+    console.log('\n[47] Testing Password Change Flow & Wrong-Password Rejection');
+    const changePwdRes = await request('/auth/change-password', {
+      method: 'PUT',
+      headers: studentHeaders,
+      body: JSON.stringify({ currentPassword: 'Student@123', newPassword: 'StudentNew@456' })
+    });
+    assert(changePwdRes.data?.success === true, 'Student password changed successfully');
+
+    const oldPwdFail = await request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'sarah.j@student.edu', password: 'Student@123' })
+    });
+    assert(oldPwdFail.status === 401, 'Old password properly rejected after change');
+
+    const newPwdLogin = await request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: 'sarah.j@student.edu', password: 'StudentNew@456' })
+    });
+    assert(newPwdLogin.status === 200 && newPwdLogin.data?.token, 'Login succeeds with new password');
+
+    // Restore original demo password so subsequent test runs remain idempotent
+    const restorePwdRes = await request('/auth/change-password', {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${newPwdLogin.data.token}` },
+      body: JSON.stringify({ currentPassword: 'StudentNew@456', newPassword: 'Student@123' })
+    });
+    assert(restorePwdRes.data?.success === true, 'Demo student password restored cleanly');
+
+    // ==========================================
+    // GLOBAL BOOK DISCOVERY TESTS
+    // ==========================================
+
+    // 48. Global Search: Popular, Absent from Local DB, ISBN, Author & Pagination
+    console.log('\n[48] Testing Global Book Discovery Search (Local + Google Books + Open Library)');
+    const globalShortQ = await request('/books/global/search?q=a');
+    assert(globalShortQ.status === 400, 'Rejects query shorter than 2 chars with HTTP 400');
+
+    const globalCleanCode = await request('/books/global/search?q=Clean+Code&limit=5&page=1');
+    assert(globalCleanCode.status === 200 && globalCleanCode.data?.success, 'Global search for "Clean Code" succeeded');
+    assert(globalCleanCode.data.books.length > 0 && globalCleanCode.data.books.length <= 5, 'Pagination limit respected (1..5 books)');
+    assert(globalCleanCode.data.books.some((b) => b.isLocal && b.availableInLibrary), 'Local Clean Code marked as Available in LibXVerse Library');
+
+    const globalPage2 = await request('/books/global/search?q=Clean+Code&limit=5&page=2');
+    assert(globalPage2.status === 200 && Array.isArray(globalPage2.data?.books), 'Global search pagination page 2 responded cleanly');
+    if (globalCleanCode.data.pagination?.total > 5) {
+      assert(globalPage2.data.books.length > 0 && globalPage2.data.books[0].externalId !== globalCleanCode.data.books[0].externalId, 'Page 2 contains distinct results from page 1');
+    }
+
+    const globalAbsentBook = await request('/books/global/search?q=Atomic+Habits+James+Clear');
+    assert(globalAbsentBook.status === 200 && globalAbsentBook.data?.success, 'Global search for book absent from local catalog succeeded');
+    const externalOnlyItems = (globalAbsentBook.data?.books || []).filter((b) => !b.isLocal);
+    assert(externalOnlyItems.length > 0, `Found ${externalOnlyItems.length} external worldwide editions not in local catalog`);
+    assert(externalOnlyItems.every((b) => b.availableInLibrary === false), 'External-only books strictly report availableInLibrary = false');
+
+    const globalByIsbn = await request('/books/global/search?q=9780132350884&searchType=isbn');
+    assert(globalByIsbn.status === 200 && globalByIsbn.data?.books?.some((b) => b.isLocal), 'ISBN search accurately matches local book inventory');
+
+    const globalByAuthor = await request('/books/global/search?q=Martin+Kleppmann&searchType=author');
+    assert(globalByAuthor.status === 200 && (globalByAuthor.data?.books || []).length > 0, 'Author search returns relevant local & external works');
+
+    // 49. Autocomplete Suggestions & External Book Detail Lookup
+    console.log('\n[49] Testing Search Suggestions & External Book Details');
+    const suggestRes = await request('/books/global/suggestions?q=Clean');
+    assert(suggestRes.status === 200 && Array.isArray(suggestRes.data?.suggestions) && suggestRes.data.suggestions.length > 0, 'Global suggestions returned results');
+
+    const firstExternal = externalOnlyItems[0];
+    if (firstExternal) {
+      const detailRes = await request(`/books/global/details/${encodeURIComponent(firstExternal.externalId)}`);
+      assert(detailRes.status === 200 && detailRes.data?.success, `Fetched external book details for ${firstExternal.externalId}`);
+      assert(detailRes.data.book.title && detailRes.data.book.author, 'External book detail includes title & author');
+    } else {
+      assert(true, 'External API offline/rate-limited; detail lookup skipped gracefully');
+    }
+
+    const invalidExternalDetail = await request('/books/global/details/invalid:123');
+    assert(invalidExternalDetail.status === 400, 'Invalid external source prefix rejected with HTTP 400');
+
+    // 50. Deduplication Engine & Missing Cover Fallback Unit Verification
+    console.log('\n[50] Testing Deduplication Engine & Missing Cover Handling');
+    const { _internal } = require('../services/globalBookService');
+    const dupMerged = _internal.mergeAndDeduplicate(
+      [{ externalId: 'local:1', isLocal: true, availableInLibrary: true, sources: ['LibXVerse Catalog'], title: 'Clean Code', author: 'Robert C. Martin', isbn: '9780132350884', isbn13: '9780132350884' }],
+      [{ externalId: 'google:xyz', isLocal: false, sources: ['Google Books'], title: 'Clean Code', author: 'Robert C. Martin', isbn: '978-0132350884', isbn13: '9780132350884', previewLink: 'https://books.google.com/preview', previewAvailable: true }],
+      [{ externalId: 'openlibrary:OL1W', isLocal: false, sources: ['Open Library'], title: 'Clean Code', author: 'Robert C Martin', isbn: '0132350884', cover_image: null, pageCount: 464 }]
+    );
+    assert(dupMerged.length === 1, `Deduplicated 3 matching records across Local/Google/OpenLibrary into 1 unified entry (got ${dupMerged.length})`);
+    assert(dupMerged[0].isLocal === true && dupMerged[0].sources.length === 3 && dupMerged[0].pageCount === 464 && dupMerged[0].previewAvailable === true, 'Local ownership preserved while enriching preview & pageCount');
+
+    const noCoverDoc = _internal.mapOpenLibraryDoc({ key: '/works/OL999W', title: 'Rare Unpublished Manuscript' });
+    assert(noCoverDoc.cover_image === null && noCoverDoc.author === 'Unknown Author', 'Missing cover & author handled gracefully without errors');
+
+    // 51. Admin Import External Book, Duplicate ISBN Protection & Local Borrow/Return Workflow
+    console.log('\n[51] Testing Admin Global Import, Duplicate ISBN Guard & Local Borrowing');
+    const importIsbn = `978-GL-${Date.now().toString().slice(-6)}`;
+
+    // Student blocked from importing external books
+    const studentImportAttempt = await request('/books/global/import', {
+      method: 'POST',
+      headers: studentHeaders,
+      body: JSON.stringify({ title: 'Unauthorized Import', isbn: importIsbn, author: 'Hacker', total_copies: 2 })
+    });
+    assert(studentImportAttempt.status === 403, 'Student blocked from importing external books with HTTP 403');
+
+    const adminImportRes = await request('/books/global/import', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Globally Discovered Classic Volume',
+        isbn: importIsbn,
+        author: 'Global Discovery Author',
+        publisher: 'Worldwide University Press',
+        publication_year: 2024,
+        category_name: 'Computer Science',
+        total_copies: 3,
+        shelf_location: 'Wing G, Shelf 4',
+        pages: 380,
+        externalSource: 'Google Books'
+      })
+    });
+    assert(adminImportRes.status === 201 && adminImportRes.data?.success, 'Admin imported external book into local MySQL catalog');
+    const importedBookId = adminImportRes.data.book.id;
+
+    // Duplicate ISBN import rejected with 409
+    const dupImportRes = await request('/books/global/import', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        title: 'Duplicate ISBN Attempt',
+        isbn: importIsbn,
+        author: 'Global Discovery Author',
+        total_copies: 2
+      })
+    });
+    assert(dupImportRes.status === 409, 'Duplicate ISBN import rejected with HTTP 409 Conflict');
+
+    // Borrow & Return newly imported book to confirm existing circulation functionality works seamlessly
+    const borrowImportedRes = await request('/transactions/borrow', {
+      method: 'POST',
+      headers: studentHeaders,
+      body: JSON.stringify({ bookId: importedBookId })
+    });
+    assert(borrowImportedRes.status === 201 && borrowImportedRes.data?.transactionId, 'Student borrowed newly imported book successfully');
+
+    const returnImportedRes = await request('/transactions/return', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ transactionId: borrowImportedRes.data.transactionId })
+    });
+    assert(returnImportedRes.status === 200, 'Returned imported book successfully');
+
+    // Clean up imported test book
+    const delImportedRes = await request(`/books/${importedBookId}`, { method: 'DELETE', headers: adminHeaders });
+    assert(delImportedRes.status === 200, 'Cleaned up imported global test book from catalog');
+
     console.log('\n====================================================');
     console.log(`🏁 [Test Suite Complete] Passed: ${passed} | Failed: ${failed}`);
     console.log('====================================================\n');

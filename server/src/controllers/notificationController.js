@@ -1,4 +1,5 @@
 const { query } = require('../config/db');
+const { parsePositiveInt } = require('../utils/validators');
 
 // GET /api/notifications
 const getUserNotifications = async (req, res, next) => {
@@ -31,13 +32,20 @@ const getUserNotifications = async (req, res, next) => {
 // PUT /api/notifications/:id/read
 const markAsRead = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid notification ID' });
+    }
     const userId = req.user.id;
 
-    await query(
+    const [result] = await query(
       'UPDATE notifications SET is_read = TRUE WHERE id = ? AND user_id = ?',
       [id, userId]
     );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ success: false, message: 'Notification not found' });
+    }
 
     res.status(200).json({
       success: true,

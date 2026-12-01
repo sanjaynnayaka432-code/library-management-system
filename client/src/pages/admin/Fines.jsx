@@ -7,16 +7,21 @@ import {
   DollarSign,
   Clock,
   Check,
-  CreditCard
+  CreditCard,
+  Calendar,
+  Filter,
+  User,
+  ShieldCheck,
+  FileText
 } from 'lucide-react';
 import { finesApi } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
 import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
 import Badge from '../../components/common/Badge';
+import Modal from '../../components/common/Modal';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import EmptyState from '../../components/common/EmptyState';
-import ConfirmDialog from '../../components/common/ConfirmDialog';
 
 export const Fines = () => {
   const [fines, setFines] = useState([]);
@@ -29,7 +34,11 @@ export const Fines = () => {
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
   const [selectedFine, setSelectedFine] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState('CASH');
+  const [paymentNotes, setPaymentNotes] = useState('');
   const [paying, setPaying] = useState(false);
 
   const toast = useToast();
@@ -37,8 +46,12 @@ export const Fines = () => {
   const fetchFinesData = async () => {
     try {
       setLoading(true);
+      const params = { status: statusFilter, search };
+      if (startDate) params.startDate = startDate;
+      if (endDate) params.endDate = endDate;
+
       const [finesRes, statsRes] = await Promise.all([
-        finesApi.getAll({ status: statusFilter, search }),
+        finesApi.getAll(params),
         finesApi.getStats(),
       ]);
 
@@ -57,20 +70,30 @@ export const Fines = () => {
 
   useEffect(() => {
     fetchFinesData();
-  }, [statusFilter, search]);
+  }, [statusFilter, search, startDate, endDate]);
 
-  const handlePayConfirm = async () => {
+  const handleOpenPay = (fine) => {
+    setSelectedFine(fine);
+    setPaymentMethod('CASH');
+    setPaymentNotes('');
+  };
+
+  const handlePaySubmit = async (e) => {
+    e.preventDefault();
     if (!selectedFine) return;
     try {
       setPaying(true);
-      const res = await finesApi.payFine(selectedFine.id);
+      const res = await finesApi.payFine(selectedFine.id, {
+        paymentMethod,
+        notes: paymentNotes || `Collected via ${paymentMethod} by staff`,
+      });
       if (res.data?.success) {
-        toast.success(`Fine #FR-${selectedFine.id} marked as PAID`);
+        toast.success(`Fine #FR-${selectedFine.id} marked as PAID via ${paymentMethod}`);
         setSelectedFine(null);
         fetchFinesData();
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to update fine');
+      toast.error(err.response?.data?.message || 'Failed to record fine payment');
     } finally {
       setPaying(false);
     }
@@ -140,7 +163,7 @@ export const Fines = () => {
 
       {/* Filter Bar */}
       <Card className="p-4" bodyClassName="p-0">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 text-xs">
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
@@ -161,6 +184,41 @@ export const Fines = () => {
             <option value="PENDING">PENDING (Unpaid Only)</option>
             <option value="PAID">PAID (Settled Records)</option>
           </select>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              title="Start Date"
+            />
+            <span className="text-slate-400 text-xs">to</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full px-2.5 py-2 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl text-[11px] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              title="End Date"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            {(startDate || endDate || search || statusFilter !== 'all') && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                  setStartDate('');
+                  setEndDate('');
+                }}
+              >
+                Reset Filters
+              </Button>
+            )}
+          </div>
         </div>
       </Card>
 
@@ -186,7 +244,8 @@ export const Fines = () => {
                   <th className="py-3 px-4">Penalty Reason</th>
                   <th className="py-3 px-4">Amount</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4">Payment Date</th>
+                  <th className="py-3 px-4">Payment Method</th>
+                  <th className="py-3 px-4">Settlement Details</th>
                   <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
@@ -219,8 +278,29 @@ export const Fines = () => {
                     <td className="py-3 px-4">
                       <Badge status={fine.status} size="xs" />
                     </td>
-                    <td className="py-3 px-4 text-slate-500">
-                      {fine.paid_at ? new Date(fine.paid_at).toLocaleString() : '—'}
+                    <td className="py-3 px-4">
+                      {fine.payment_method ? (
+                        <span className="inline-block px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {fine.payment_method}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 text-[10px]">Unpaid</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 text-[11px]">
+                      {fine.paid_at ? (
+                        <div>
+                          <div>{new Date(fine.paid_at).toLocaleString()}</div>
+                          {fine.collector_name && (
+                            <div className="text-[10px] text-slate-400">By: {fine.collector_name}</div>
+                          )}
+                          {fine.notes && (
+                            <div className="text-[10px] italic text-slate-400 truncate max-w-[150px]">{fine.notes}</div>
+                          )}
+                        </div>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right">
                       {fine.status === 'PENDING' ? (
@@ -228,9 +308,9 @@ export const Fines = () => {
                           size="xs"
                           variant="success"
                           icon={Check}
-                          onClick={() => setSelectedFine(fine)}
+                          onClick={() => handleOpenPay(fine)}
                         >
-                          Mark as Paid
+                          Collect Payment
                         </Button>
                       ) : (
                         <span className="text-emerald-600 font-semibold text-[11px] flex items-center justify-end gap-1">
@@ -247,17 +327,78 @@ export const Fines = () => {
         )}
       </Card>
 
-      {/* Confirmation to mark fine as paid */}
-      <ConfirmDialog
+      {/* Modal to record fine payment with method & notes */}
+      <Modal
         isOpen={!!selectedFine}
         onClose={() => setSelectedFine(null)}
-        onConfirm={handlePayConfirm}
-        title="Confirm Payment Collection"
-        message={`Collect and mark fine #FR-${selectedFine?.id} (₹${Number(selectedFine?.amount || 0).toFixed(2)}) for ${selectedFine?.student_name} as PAID?`}
-        confirmText="Confirm Payment"
-        type="success"
-        isLoading={paying}
-      />
+        title="Record Fine Payment & Settle Due"
+        subtitle={`Invoice #FR-${selectedFine?.id} • Student: ${selectedFine?.student_name}`}
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handlePaySubmit} className="space-y-4 text-xs">
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+            <div>
+              <p className="text-[10px] uppercase font-bold text-slate-400">Total Penalty Due</p>
+              <p className="text-xl font-black text-rose-600 dark:text-rose-400 mt-0.5">
+                ₹{Number(selectedFine?.amount || 0).toFixed(2)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-[10px] text-slate-400">Book Item</p>
+              <p className="font-bold text-slate-800 dark:text-slate-200 truncate max-w-[180px]">
+                {selectedFine?.book_title}
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Payment Method *
+            </label>
+            <select
+              value={paymentMethod}
+              onChange={(e) => setPaymentMethod(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+            >
+              <option value="CASH">CASH (Desk Cash Handover)</option>
+              <option value="UPI">UPI (QR Code / Instant Transfer)</option>
+              <option value="CARD">CARD (POS Debit / Credit)</option>
+              <option value="ONLINE">ONLINE (Bank Transfer / Portal)</option>
+              <option value="WAIVED">WAIVED (Librarian Discretionary Waiver)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Payment Notes / Receipt Reference
+            </label>
+            <input
+              type="text"
+              placeholder="e.g. Receipt #4092, Cash collected at Front Desk"
+              value={paymentNotes}
+              onChange={(e) => setPaymentNotes(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setSelectedFine(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="success"
+              isLoading={paying}
+            >
+              Confirm Settlement
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 };

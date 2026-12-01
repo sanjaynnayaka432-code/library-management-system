@@ -14,7 +14,13 @@ import {
   ChevronRight,
   ArrowUpRight,
   Sparkles,
-  Layers
+  Layers,
+  Copy,
+  BookMarked,
+  ShieldAlert,
+  UserPlus,
+  Activity,
+  UserCheck
 } from 'lucide-react';
 import {
   AreaChart,
@@ -76,13 +82,13 @@ export const Dashboard = () => {
     );
   }
 
-  const { stats, charts, recentTransactions, overdueList } = data;
+  const { stats, charts, recentTransactions, overdueList, recentlyAddedBooks, recentlyRegisteredStudents, recentActivities } = data;
 
   const kpis = [
     {
       title: 'Total Books',
       value: stats.totalBooks,
-      sub: `${stats.totalCopies} copies in holdings`,
+      sub: 'Unique catalog titles',
       icon: BookOpen,
       iconColor: 'text-indigo-500',
       bgColor: 'bg-indigo-500/10 border-indigo-500/20 text-indigo-400',
@@ -90,17 +96,17 @@ export const Dashboard = () => {
       link: '/admin/books'
     },
     {
-      title: 'Total Students',
-      value: stats.totalStudents,
-      sub: 'Active cardholders',
-      icon: Users,
-      iconColor: 'text-purple-500',
-      bgColor: 'bg-purple-500/10 border-purple-500/20 text-purple-400',
-      glow: 'hover:shadow-glow-brand',
-      link: '/admin/students'
+      title: 'Total Copies',
+      value: stats.totalCopies,
+      sub: 'Physical volumes in stock',
+      icon: Copy,
+      iconColor: 'text-blue-500',
+      bgColor: 'bg-blue-500/10 border-blue-500/20 text-blue-400',
+      glow: 'hover:shadow-glow-cyan',
+      link: '/admin/books'
     },
     {
-      title: 'Available Books',
+      title: 'Available Copies',
       value: stats.availableBooks,
       sub: `${Math.round((stats.availableBooks / (stats.totalCopies || 1)) * 100)}% on shelf`,
       icon: CheckCircle,
@@ -110,9 +116,9 @@ export const Dashboard = () => {
       link: '/admin/books'
     },
     {
-      title: 'Issued Books',
-      value: stats.issuedBooks,
-      sub: 'Currently on loan',
+      title: 'Currently Borrowed',
+      value: stats.currentlyBorrowed ?? stats.issuedBooks,
+      sub: 'Active loans circulating',
       icon: ArrowLeftRight,
       iconColor: 'text-cyan-500',
       bgColor: 'bg-cyan-500/10 border-cyan-500/20 text-cyan-400',
@@ -120,7 +126,27 @@ export const Dashboard = () => {
       link: '/admin/circulation'
     },
     {
-      title: 'Overdue Books',
+      title: 'Registered Students',
+      value: stats.totalStudents,
+      sub: 'Enrolled cardholders',
+      icon: Users,
+      iconColor: 'text-purple-500',
+      bgColor: 'bg-purple-500/10 border-purple-500/20 text-purple-400',
+      glow: 'hover:shadow-glow-brand',
+      link: '/admin/students'
+    },
+    {
+      title: 'Active Holds',
+      value: stats.activeReservations ?? stats.reservations,
+      sub: 'Pending reservations',
+      icon: CalendarClock,
+      iconColor: 'text-violet-500',
+      bgColor: 'bg-violet-500/10 border-violet-500/20 text-violet-400',
+      glow: 'hover:shadow-glow-brand',
+      link: '/admin/reservations'
+    },
+    {
+      title: 'Overdue Loans',
       value: stats.overdueBooks,
       sub: 'Past return deadline',
       icon: AlertOctagon,
@@ -131,8 +157,8 @@ export const Dashboard = () => {
     },
     {
       title: 'Pending Fines',
-      value: `₹${stats.pendingFines.toFixed(0)}`,
-      sub: 'Unsettled dues',
+      value: `₹${Number(stats.pendingFines || 0).toFixed(0)}`,
+      sub: 'Uncollected dues',
       icon: Receipt,
       iconColor: 'text-amber-500',
       bgColor: 'bg-amber-500/10 border-amber-500/20 text-amber-400',
@@ -140,14 +166,24 @@ export const Dashboard = () => {
       link: '/admin/fines'
     },
     {
-      title: 'Active Holds',
-      value: stats.reservations,
-      sub: 'Queue backlogs',
-      icon: CalendarClock,
-      iconColor: 'text-violet-500',
-      bgColor: 'bg-violet-500/10 border-violet-500/20 text-violet-400',
-      glow: 'hover:shadow-glow-brand',
-      link: '/admin/reservations'
+      title: 'Collected Fines',
+      value: `₹${Number(stats.totalCollectedFines ?? stats.collectedFines ?? 0).toFixed(0)}`,
+      sub: 'Settled fee revenues',
+      icon: CheckCircle,
+      iconColor: 'text-emerald-500',
+      bgColor: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400',
+      glow: 'hover:shadow-glow-emerald',
+      link: '/admin/fines'
+    },
+    {
+      title: 'Recently Added',
+      value: stats.recentlyAddedBooks ?? 0,
+      sub: 'New catalog accessions',
+      icon: BookMarked,
+      iconColor: 'text-teal-500',
+      bgColor: 'bg-teal-500/10 border-teal-500/20 text-teal-400',
+      glow: 'hover:shadow-glow-cyan',
+      link: '/admin/books'
     }
   ];
 
@@ -207,7 +243,7 @@ export const Dashboard = () => {
       </div>
 
       {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 sm:gap-4">
         {kpis.map((kpi, idx) => {
           const Icon = kpi.icon;
           return (
@@ -474,6 +510,116 @@ export const Dashboard = () => {
           </table>
         </div>
       </Card>
+      {/* Row: Recently Registered Students & Recent Administrative Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Recently Registered Students */}
+        <Card
+          title="Recently Enrolled Students"
+          subtitle="New student memberships registered in library system"
+          action={
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => navigate('/admin/students')}
+            >
+              All Students →
+            </Button>
+          }
+        >
+          <div className="space-y-3">
+            {(!recentlyRegisteredStudents || recentlyRegisteredStudents.length === 0) ? (
+              <div className="text-center py-8 text-xs text-slate-400">
+                No recent student enrollments recorded.
+              </div>
+            ) : (
+              recentlyRegisteredStudents.slice(0, 5).map((student) => (
+                <div
+                  key={student.id}
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 rounded-full bg-brand-500/10 text-brand-600 dark:text-brand-400 font-bold flex items-center justify-center shrink-0">
+                      {student.name ? student.name.charAt(0).toUpperCase() : 'S'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 dark:text-white truncate">
+                        {student.name}
+                      </p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        {student.email}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <span className="inline-block px-2 py-0.5 text-[10px] font-bold rounded-full bg-slate-200/60 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300">
+                      {student.student_id || `#${student.id}`}
+                    </span>
+                    <p className="text-[10px] text-slate-400 mt-0.5">
+                      {student.created_at ? new Date(student.created_at).toLocaleDateString() : 'Active'}
+                    </p>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+
+        {/* Recent Admin Audit Activities */}
+        <Card
+          title="Administrative Activity Audit Feed"
+          subtitle="Real-time log of administrative changes and system events"
+          action={
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => navigate('/admin/audit-logs')}
+            >
+              Audit Trail →
+            </Button>
+          }
+        >
+          <div className="space-y-3">
+            {(!recentActivities || recentActivities.length === 0) ? (
+              <div className="text-center py-8 text-xs text-slate-400">
+                No recent administrative events recorded.
+              </div>
+            ) : (
+              recentActivities.slice(0, 5).map((activity) => (
+                <div
+                  key={activity.id}
+                  className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800 flex items-start gap-3 text-xs"
+                >
+                  <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400 flex items-center justify-center shrink-0 mt-0.5">
+                    <Activity className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {activity.admin_name || 'Administrator'}
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0 font-mono">
+                        {activity.created_at ? new Date(activity.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 line-clamp-2">
+                      {activity.description}
+                    </p>
+                    <div className="flex items-center gap-2 mt-1">
+                      <span className="px-1.5 py-0.2 text-[9px] font-bold rounded bg-slate-200/70 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300">
+                        {activity.action}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-medium">
+                        {activity.entity_type} {activity.entity_id ? `#${activity.entity_id}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </Card>
+      </div>
     </div>
   );
 };

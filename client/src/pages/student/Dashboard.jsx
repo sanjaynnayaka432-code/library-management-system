@@ -18,7 +18,9 @@ import {
   Star,
   Layers,
   Heart,
-  ChevronRight
+  ChevronRight,
+  Megaphone,
+  X
 } from 'lucide-react';
 import {
   AreaChart,
@@ -35,7 +37,7 @@ import {
   ResponsiveContainer,
   Legend
 } from 'recharts';
-import { dashboardApi, booksApi } from '../../services/api';
+import { dashboardApi, booksApi, announcementsApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import Card from '../../components/common/Card';
 import Button from '../../components/common/Button';
@@ -49,15 +51,23 @@ export const StudentDashboard = () => {
   const navigate = useNavigate();
 
   const [data, setData] = useState(null);
+  const [announcements, setAnnouncements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [quickSearch, setQuickSearch] = useState('');
+  const [dismissedAnnouncements, setDismissedAnnouncements] = useState([]);
 
   const fetchStats = async () => {
     try {
       setLoading(true);
-      const res = await dashboardApi.getStats();
-      if (res.data?.success) {
-        setData(res.data);
+      const [statsRes, annRes] = await Promise.all([
+        dashboardApi.getStats(),
+        announcementsApi.getAll({ status: 'ACTIVE' }).catch(() => ({ data: { announcements: [] } })),
+      ]);
+      if (statsRes.data?.success) {
+        setData(statsRes.data);
+      }
+      if (annRes.data?.success) {
+        setAnnouncements(annRes.data.announcements || []);
       }
     } catch {
     } finally {
@@ -111,6 +121,71 @@ export const StudentDashboard = () => {
 
   return (
     <div className="space-y-8 animate-fade-in pb-16 max-w-7xl mx-auto">
+      {/* Institutional Announcements Banner */}
+      {announcements.filter(a => !dismissedAnnouncements.includes(a.id)).length > 0 && (
+        <div className="space-y-3">
+          {announcements
+            .filter(a => !dismissedAnnouncements.includes(a.id))
+            .slice(0, 3)
+            .map((ann) => (
+              <div
+                key={ann.id}
+                className={`p-4 rounded-2xl border backdrop-blur-md flex items-start justify-between gap-4 shadow-sm transition-all ${
+                  ann.priority === 'URGENT'
+                    ? 'bg-rose-500/10 border-rose-500/30 text-rose-950 dark:text-rose-100'
+                    : ann.priority === 'HIGH'
+                    ? 'bg-amber-500/10 border-amber-500/30 text-amber-950 dark:text-amber-100'
+                    : 'bg-brand-500/10 border-brand-500/20 text-slate-800 dark:text-slate-100'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${
+                      ann.priority === 'URGENT'
+                        ? 'bg-rose-500 text-white animate-pulse'
+                        : ann.priority === 'HIGH'
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-brand-600 text-white'
+                    }`}
+                  >
+                    <Megaphone className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 mb-1">
+                      <span
+                        className={`px-2 py-0.2 rounded text-[10px] font-black uppercase tracking-wider ${
+                          ann.priority === 'URGENT'
+                            ? 'bg-rose-600 text-white'
+                            : ann.priority === 'HIGH'
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-brand-600 text-white'
+                        }`}
+                      >
+                        {ann.priority} Announcement
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {ann.created_at ? new Date(ann.created_at).toLocaleDateString() : ''}
+                      </span>
+                    </div>
+                    <h4 className="font-bold text-sm tracking-tight">{ann.title}</h4>
+                    <p className="text-xs mt-1 leading-relaxed opacity-90 whitespace-pre-line">
+                      {ann.content}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setDismissedAnnouncements(prev => [...prev, ann.id])}
+                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-lg shrink-0"
+                  title="Dismiss bulletin"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
+
       {/* 1. Student Glass Hero Banner & Continue Exploring */}
       <div className="relative overflow-hidden rounded-3xl p-6 sm:p-8 text-white shadow-2xl shadow-indigo-500/10 border border-white/20 bg-gradient-to-r from-brand-600/90 via-indigo-600/90 to-accent-cyan/85 backdrop-blur-2xl">
         <div className="relative z-10 max-w-2xl">

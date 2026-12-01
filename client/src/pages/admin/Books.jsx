@@ -107,6 +107,8 @@ export const Books = () => {
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [qrBook, setQrBook] = useState(null);
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [bulkMode, setBulkMode] = useState('csv');
+  const [bulkText, setBulkText] = useState('');
   const [bulkJson, setBulkJson] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -197,16 +199,61 @@ export const Books = () => {
 
   const hasActiveFilters = search || categoryFilter || availabilityFilter !== 'all' || languageFilter || formatFilter;
 
+  const parseCsvToBooks = (text) => {
+    const lines = text.trim().split(/\r?\n/).filter(Boolean);
+    if (lines.length < 2) return [];
+    const headers = lines[0].split(',').map(h => h.trim().replace(/^["']|["']$/g, '').toLowerCase().replace(/[\s-]/g, '_'));
+    const parsedBooks = [];
+    for (let i = 1; i < lines.length; i++) {
+      const line = lines[i];
+      // Match comma separated tokens handling quotation marks
+      const matches = line.match(/(?:^|,)("(?:[^"]|"")*"|[^,]*)/g) || [];
+      const values = matches.map(m => {
+        let v = m.replace(/^,/, '').trim();
+        if (v.startsWith('"') && v.endsWith('"')) {
+          v = v.slice(1, -1).replace(/""/g, '"');
+        }
+        return v;
+      });
+
+      const book = {};
+      headers.forEach((h, idx) => {
+        let val = values[idx] || '';
+        if (h === 'total_copies' || h === 'publication_year' || h === 'category_id') {
+          val = parseInt(val, 10) || (h === 'total_copies' ? 1 : undefined);
+        }
+        book[h] = val;
+      });
+
+      if (book.title) {
+        if (!book.category_id && categories.length > 0) {
+          book.category_id = categories[0].id;
+        }
+        parsedBooks.push(book);
+      }
+    }
+    return parsedBooks;
+  };
+
   const handleBulkSubmit = async (e) => {
     e.preventDefault();
-    let parsed;
-    try {
-      parsed = JSON.parse(bulkJson);
-      if (!Array.isArray(parsed)) throw new Error();
-    } catch {
-      toast.error('Invalid JSON. Must be an array of book objects.');
-      return;
+    let parsed = [];
+    if (bulkMode === 'csv') {
+      parsed = parseCsvToBooks(bulkText);
+      if (parsed.length === 0) {
+        toast.error('Could not parse any valid books from CSV. Ensure headers include title, author, isbn.');
+        return;
+      }
+    } else {
+      try {
+        parsed = JSON.parse(bulkJson);
+        if (!Array.isArray(parsed)) throw new Error();
+      } catch {
+        toast.error('Invalid JSON. Must be an array of book objects.');
+        return;
+      }
     }
+
     try {
       setSubmitting(true);
       const res = await booksApi.bulkCreate({ books: parsed });
@@ -214,6 +261,7 @@ export const Books = () => {
         toast.success(`${res.data.inserted || parsed.length} books imported successfully`);
         setIsBulkModalOpen(false);
         setBulkJson('');
+        setBulkText('');
         setStats(null);
         fetchBooks(1);
       }
@@ -222,6 +270,17 @@ export const Books = () => {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleCsvFileUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      setBulkText(event.target.result);
+      toast.info(`Loaded CSV file: ${file.name}`);
+    };
+    reader.readAsText(file);
   };
 
   const handleFormChange = (e) => {
@@ -328,6 +387,9 @@ export const Books = () => {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <Button variant="outline" icon={Globe} onClick={() => navigate('/catalog?tab=global')}>
+            Global Discovery Import
+          </Button>
           <Button variant="secondary" icon={Upload} onClick={() => setIsBulkModalOpen(true)}>
             Bulk Import
           </Button>
@@ -756,18 +818,81 @@ export const Books = () => {
         isOpen={isBulkModalOpen}
         onClose={() => setIsBulkModalOpen(false)}
         title="Bulk Import Books"
-        subtitle="Paste a JSON array of book objects to import multiple titles at once"
+        subtitle="Import multiple catalog volumes simultaneously via CSV or JSON file"
         maxWidth="max-w-2xl"
       >
+        <div className="flex items-center gap-2 mb-4 border-b border-slate-200/50 dark:border-white/5 pb-3">
+          <button
+            type="button"
+            onClick={() => setBulkMode('csv')}
+            className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all ${
+              bulkMode === 'csv'
+                ? 'bg-brand-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            CSV File / Data
+          </button>
+          <button
+            type="button"
+            onClick={() => setBulkMode('json')}
+            className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-all ${
+              bulkMode === 'json'
+                ? 'bg-brand-600 text-white'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            JSON Array
+          </button>
+        </div>
+
         <form onSubmit={handleBulkSubmit} className="space-y-4 text-xs">
-          <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px]">
-            <strong>Format:</strong> Array of objects with: title, author, isbn, category_id, publisher, publication_year, total_copies, shelf_location, language, book_format, description, cover_image
-          </div>
-          <textarea
-            rows="12" value={bulkJson} onChange={e => setBulkJson(e.target.value)}
-            placeholder={`[\n  {\n    "title": "Example Book",\n    "author": "Author Name",\n    "isbn": "9781234567890",\n    "category_id": 1,\n    "total_copies": 3,\n    "language": "English",\n    "book_format": "Paperback"\n  }\n]`}
-            className="glass-input w-full px-3 py-2.5 rounded-2xl text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
-          />
+          {bulkMode === 'csv' ? (
+            <>
+              <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px]">
+                <strong>CSV Headers:</strong> title, author, isbn, publisher, publication_year, category_id, total_copies, shelf_location, language, book_format
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Upload .csv File:
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleCsvFileUpload}
+                  className="w-full text-xs text-slate-500 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-brand-50 file:text-brand-700 dark:file:bg-brand-950/60 dark:file:text-brand-300 hover:file:bg-brand-100"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Or Paste CSV Content Directly:
+                </label>
+                <textarea
+                  rows="8"
+                  value={bulkText}
+                  onChange={e => setBulkText(e.target.value)}
+                  placeholder={`title,author,isbn,publisher,publication_year,total_copies,shelf_location\n"Clean Code","Robert C. Martin","9780132350884","Prentice Hall",2008,5,"Shelf A1"\n"Design Patterns","Erich Gamma","9780201633610","Addison-Wesley",1994,4,"Shelf B2"`}
+                  className="glass-input w-full px-3 py-2.5 rounded-2xl text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px]">
+                <strong>Format:</strong> Array of objects with: title, author, isbn, category_id, publisher, publication_year, total_copies, shelf_location, language, book_format, description, cover_image
+              </div>
+              <textarea
+                rows="10"
+                value={bulkJson}
+                onChange={e => setBulkJson(e.target.value)}
+                placeholder={`[\n  {\n    "title": "Example Book",\n    "author": "Author Name",\n    "isbn": "9781234567890",\n    "category_id": 1,\n    "total_copies": 3,\n    "language": "English",\n    "book_format": "Paperback"\n  }\n]`}
+                className="glass-input w-full px-3 py-2.5 rounded-2xl text-slate-900 dark:text-white font-mono text-[11px] focus:outline-none"
+              />
+            </>
+          )}
+
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200/50 dark:border-white/5">
             <Button variant="secondary" onClick={() => setIsBulkModalOpen(false)} disabled={submitting}>Cancel</Button>
             <Button type="submit" variant="primary" icon={Upload} isLoading={submitting}>Import Books</Button>

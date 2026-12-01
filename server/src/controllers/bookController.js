@@ -1,7 +1,13 @@
 const QRCode = require('qrcode');
-const jwt = require('jsonwebtoken');
 const { query } = require('../config/db');
-const { JWT_SECRET } = require('../config/jwt');
+const { verifyToken } = require('../config/jwt');
+const { logAudit } = require('../services/auditService');
+const {
+  parsePositiveInt,
+  parsePagination,
+  isValidIsbn,
+  isValidSafeUrl
+} = require('../utils/validators');
 
 // Helper to optionally extract user ID from Authorization header
 const getUserIdFromReq = (req) => {
@@ -9,8 +15,8 @@ const getUserIdFromReq = (req) => {
   if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
     try {
       const token = req.headers.authorization.split(' ')[1];
-      const decoded = jwt.verify(token, JWT_SECRET);
-      return decoded.id;
+      const decoded = verifyToken(token);
+      return parsePositiveInt(decoded.id);
     } catch {
       return null;
     }
@@ -43,9 +49,7 @@ const getAllBooks = async (req, res, next) => {
     const activeFormat = book_format || format || '';
     const activeYear = publication_year || year || '';
 
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10)));
-    const offset = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, offset } = parsePagination(page, limit, 20, 100);
 
     let whereClauses = [];
     let params = [];
@@ -141,14 +145,15 @@ const getAllBooks = async (req, res, next) => {
     );
     const total = countRows[0].total;
 
-    // Optional user favorite join
+    // Optional user favorite join (fully parameterized)
     let favSelect = '0 as is_favorite';
     let favJoin = '';
     let queryParams = [...params];
 
     if (currentUserId) {
       favSelect = 'IF(f.id IS NOT NULL, 1, 0) as is_favorite';
-      favJoin = `LEFT JOIN favorites f ON b.id = f.book_id AND f.user_id = ${parseInt(currentUserId, 10)}`;
+      favJoin = 'LEFT JOIN favorites f ON b.id = f.book_id AND f.user_id = ?';
+      queryParams = [currentUserId, ...params];
     }
 
     // Data query with borrow count and category
@@ -197,15 +202,21 @@ const getAllBooks = async (req, res, next) => {
 // GET /api/books/:id
 const getBookById = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
     const currentUserId = getUserIdFromReq(req);
 
     let favSelect = '0 as is_favorite';
     let favJoin = '';
+    const bookParams = [];
     if (currentUserId) {
       favSelect = 'IF(f.id IS NOT NULL, 1, 0) as is_favorite';
-      favJoin = `LEFT JOIN favorites f ON b.id = f.book_id AND f.user_id = ${parseInt(currentUserId, 10)}`;
+      favJoin = 'LEFT JOIN favorites f ON b.id = f.book_id AND f.user_id = ?';
+      bookParams.push(currentUserId);
     }
+    bookParams.push(id);
 
     const [books] = await query(
       `SELECT 
@@ -218,7 +229,7 @@ const getBookById = async (req, res, next) => {
        LEFT JOIN categories c ON b.category_id = c.id
        ${favJoin}
        WHERE b.id = ?`,
-      [id]
+      bookParams
     );
 
     if (books.length === 0) {
@@ -572,21 +583,68 @@ const createBook = async (req, res, next) => {
       language = 'English',
       book_format = 'Paperback',
       pages = 320
-    } = req.body;
+    } = req.body || {};
 
-    if (!title || !isbn || !author || !category_id || total_copies === undefined) {
+    if (!title || typeof title !== 'string' || !isbn || typeof isbn !== 'string' || !author || typeof author !== 'string' || !category_id || total_copies === undefined) {
       return res.status(400).json({
         success: false,
         message: 'Title, ISBN, Author, Category, and Total Copies are required'
       });
     }
 
-    const copies = parseInt(total_copies, 10);
-    if (isNaN(copies) || copies < 1) {
+    if (title.trim().length > 255 || author.trim().length > 150) {
       return res.status(400).json({
         success: false,
-        message: 'Total copies must be a positive integer'
+        message: 'Title (max 255 chars) or author (max 150 chars) exceeds maximum length'
       });
+    }
+
+    if (!isValidIsbn(isbn)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ISBN must be 4-20 alphanumeric/hyphen characters'
+      });
+    }
+
+    if (description && String(description).length > 5000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Book description cannot exceed 5000 characters'
+      });
+    }
+
+    if (cover_image && !isValidSafeUrl(cover_image)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cover image must be a valid http:// or https:// URL'
+      });
+    }
+
+    const catId = parsePositiveInt(category_id);
+    if (!catId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid category ID'
+      });
+    }
+
+    const copies = parseInt(total_copies, 10);
+    if (isNaN(copies) || copies < 1 || copies > 10000) {
+      return res.status(400).json({
+        success: false,
+        message: 'Total copies must be an integer between 1 and 10000'
+      });
+    }
+
+    if (publication_year !== undefined && publication_year !== null && publication_year !== '') {
+      const pubYear = parseInt(publication_year, 10);
+      const maxYear = new Date().getFullYear() + 5;
+      if (isNaN(pubYear) || pubYear < 1000 || pubYear > maxYear) {
+        return res.status(400).json({
+          success: false,
+          message: `Publication year must be between 1000 and ${maxYear}`
+        });
+      }
     }
 
     // Check ISBN uniqueness
@@ -638,6 +696,17 @@ const createBook = async (req, res, next) => {
       [result.insertId]
     );
 
+    if (req.user?.id) {
+      await logAudit({
+        adminId: req.user.id,
+        action: 'BOOK_CREATE',
+        entityType: 'BOOK',
+        entityId: result.insertId,
+        description: `Created book "${title.trim()}" (ISBN: ${isbn.trim()})`,
+        ipAddress: req.ip
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: 'Book created successfully',
@@ -651,53 +720,71 @@ const createBook = async (req, res, next) => {
 // POST /api/books/bulk - Bulk add books
 const bulkCreateBooks = async (req, res, next) => {
   try {
-    const { books } = req.body;
+    const { books } = req.body || {};
     if (!Array.isArray(books) || books.length === 0) {
       return res.status(400).json({ success: false, message: 'Please provide a non-empty array of books' });
+    }
+    if (books.length > 500) {
+      return res.status(400).json({ success: false, message: 'Bulk import is limited to 500 books per batch' });
     }
 
     let inserted = 0;
     let errors = [];
 
     for (const b of books) {
-      if (!b.title || !b.isbn || !b.author) {
+      if (!b || !b.title || !b.isbn || !b.author) {
         errors.push(`Skipped row missing title/isbn/author`);
         continue;
       }
 
+      if (!isValidIsbn(String(b.isbn))) {
+        errors.push(`Invalid ISBN format for "${b.title}"`);
+        continue;
+      }
+
+      if (b.cover_image && !isValidSafeUrl(b.cover_image)) {
+        errors.push(`Invalid cover image URL for "${b.title}"`);
+        continue;
+      }
+
+      const copies = parseInt(b.total_copies ?? 4, 10);
+      if (isNaN(copies) || copies < 1 || copies > 10000) {
+        errors.push(`Invalid copy count for "${b.title}"`);
+        continue;
+      }
+
       try {
-        const [existing] = await query('SELECT id FROM books WHERE isbn = ?', [b.isbn.trim()]);
+        const [existing] = await query('SELECT id FROM books WHERE isbn = ?', [String(b.isbn).trim()]);
         if (existing.length > 0) {
           errors.push(`ISBN ${b.isbn} already exists`);
           continue;
         }
 
-        const copies = parseInt(b.total_copies || 4, 10);
         await query(
           `INSERT INTO books 
            (title, isbn, author, publisher, publication_year, category_id, description, 
             cover_image, total_copies, available_copies, shelf_location, language, book_format, pages, rating_avg, rating_count, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 4.5, 0, NOW())`,
           [
-            b.title.trim(),
-            b.isbn.trim(),
-            b.author.trim(),
-            b.publisher || 'Academic Press',
+            String(b.title).trim().slice(0, 255),
+            String(b.isbn).trim().slice(0, 20),
+            String(b.author).trim().slice(0, 150),
+            b.publisher ? String(b.publisher).trim().slice(0, 150) : 'Academic Press',
             b.publication_year ? parseInt(b.publication_year, 10) : 2024,
-            b.category_id || 1,
-            b.description || `${b.title} by ${b.author}`,
+            parsePositiveInt(b.category_id) || 1,
+            b.description ? String(b.description).slice(0, 5000) : `${b.title} by ${b.author}`,
             b.cover_image || 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&q=80&w=600',
             copies,
             copies,
-            b.shelf_location || 'Block A, Aisle 1, Shelf A1',
-            b.language || 'English',
-            b.book_format || 'Paperback',
+            b.shelf_location ? String(b.shelf_location).trim().slice(0, 50) : 'Block A, Aisle 1, Shelf A1',
+            b.language ? String(b.language).trim().slice(0, 50) : 'English',
+            b.book_format ? String(b.book_format).trim().slice(0, 50) : 'Paperback',
             b.pages ? parseInt(b.pages, 10) : 320
           ]
         );
         inserted++;
       } catch (err) {
-        errors.push(`Error inserting "${b.title}": ${err.message}`);
+        errors.push(`Error inserting "${b.title}": database validation failed`);
       }
     }
 
@@ -715,7 +802,10 @@ const bulkCreateBooks = async (req, res, next) => {
 // PUT /api/books/:id - Update Book
 const updateBook = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
     const {
       title,
       isbn,
@@ -732,7 +822,21 @@ const updateBook = async (req, res, next) => {
       book_format,
       pages,
       rating_avg
-    } = req.body;
+    } = req.body || {};
+
+    if (cover_image && !isValidSafeUrl(cover_image)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cover image must be a valid http:// or https:// URL'
+      });
+    }
+
+    if (isbn !== undefined && !isValidIsbn(isbn)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ISBN must be 4-20 alphanumeric/hyphen characters'
+      });
+    }
 
     const [existing] = await query('SELECT * FROM books WHERE id = ?', [id]);
     if (existing.length === 0) {
@@ -757,16 +861,16 @@ const updateBook = async (req, res, next) => {
 
     if (total_copies !== undefined) {
       const parsedTotal = parseInt(total_copies, 10);
-      if (isNaN(parsedTotal) || parsedTotal < 1) {
+      if (isNaN(parsedTotal) || parsedTotal < 1 || parsedTotal > 10000) {
         return res.status(400).json({
           success: false,
-          message: 'Total copies must be at least 1'
+          message: 'Total copies must be between 1 and 10000'
         });
       }
 
-      // Check active loans
+      // Check active loans (both ISSUED and OVERDUE)
       const [loanCount] = await query(
-        `SELECT COUNT(*) as active_loans FROM transactions WHERE book_id = ? AND status = 'ISSUED'`,
+        `SELECT COUNT(*) as active_loans FROM transactions WHERE book_id = ? AND status IN ('ISSUED', 'OVERDUE')`,
         [id]
       );
       const activeLoans = loanCount[0].active_loans;
@@ -780,11 +884,18 @@ const updateBook = async (req, res, next) => {
 
       const diff = parsedTotal - currentBook.total_copies;
       newTotal = parsedTotal;
-      newAvailable = Math.max(0, currentBook.available_copies + diff);
+      newAvailable = Math.min(newTotal, Math.max(0, currentBook.available_copies + diff));
     }
 
     if (available_copies !== undefined) {
-      newAvailable = Math.max(0, parseInt(available_copies, 10));
+      const parsedAvail = parseInt(available_copies, 10);
+      if (isNaN(parsedAvail) || parsedAvail < 0 || parsedAvail > newTotal) {
+        return res.status(400).json({
+          success: false,
+          message: `Available copies must be between 0 and total copies (${newTotal})`
+        });
+      }
+      newAvailable = parsedAvail;
     }
 
     await query(
@@ -834,6 +945,17 @@ const updateBook = async (req, res, next) => {
       [id]
     );
 
+    if (req.user?.id) {
+      await logAudit({
+        adminId: req.user.id,
+        action: 'BOOK_UPDATE',
+        entityType: 'BOOK',
+        entityId: id,
+        description: `Updated book #${id} "${updated[0]?.title || ''}"`,
+        ipAddress: req.ip
+      });
+    }
+
     res.status(200).json({
       success: true,
       message: 'Book updated successfully',
@@ -847,7 +969,10 @@ const updateBook = async (req, res, next) => {
 // DELETE /api/books/:id
 const deleteBook = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
 
     // Check active loans
     const [activeLoans] = await query(
@@ -862,9 +987,22 @@ const deleteBook = async (req, res, next) => {
       });
     }
 
+    const [existingBook] = await query('SELECT title FROM books WHERE id = ?', [id]);
+
     const [result] = await query('DELETE FROM books WHERE id = ?', [id]);
     if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, message: 'Book not found' });
+    }
+
+    if (req.user?.id) {
+      await logAudit({
+        adminId: req.user.id,
+        action: 'BOOK_DELETE',
+        entityType: 'BOOK',
+        entityId: id,
+        description: `Deleted book #${id} "${existingBook[0]?.title || ''}"`,
+        ipAddress: req.ip
+      });
     }
 
     res.status(200).json({
@@ -879,7 +1017,10 @@ const deleteBook = async (req, res, next) => {
 // GET /api/books/:id/qrcode
 const getBookQrCode = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid Book ID' });
+    }
     const [books] = await query('SELECT id, title, isbn, shelf_location FROM books WHERE id = ?', [id]);
     if (books.length === 0) {
       return res.status(404).json({ success: false, message: 'Book not found' });

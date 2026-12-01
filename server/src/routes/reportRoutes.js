@@ -6,6 +6,8 @@ const { authenticateToken, requireAdmin } = require('../middleware/auth');
 router.use(authenticateToken, requireAdmin);
 
 router.get('/', reportController.getReports);
-router.get('/export', reportController.exportTransactions);
+router.get('/analytics', reportController.getAnalytics);
+router.get('/export', reportController.exportReport);
+router.get('/export/:type', reportController.exportReport);
 
 module.exports = router;

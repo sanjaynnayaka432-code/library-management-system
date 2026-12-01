@@ -32,6 +32,10 @@ const getDashboardStats = async (req, res, next) => {
         `SELECT COALESCE(SUM(amount), 0) as pending_fines FROM fines WHERE status = 'PENDING'`
       );
 
+      const [collectedFineStats] = await query(
+        `SELECT COALESCE(SUM(amount), 0) as collected_fines FROM fines WHERE status = 'PAID'`
+      );
+
       const [reservationStats] = await query(
         `SELECT COUNT(*) as total_reservations FROM reservations WHERE status = 'WAITING'`
       );
@@ -95,6 +99,33 @@ const getDashboardStats = async (req, res, next) => {
          LIMIT 6`
       );
 
+      // 7. Recently Added Books
+      const [recentlyAddedBooks] = await query(
+        `SELECT b.id, b.title, b.author, b.isbn, b.cover_image, b.total_copies, b.available_copies, b.shelf_location, b.created_at, c.name as category_name
+         FROM books b
+         LEFT JOIN categories c ON b.category_id = c.id
+         ORDER BY b.created_at DESC
+         LIMIT 6`
+      );
+
+      // 8. Recently Registered Students
+      const [recentlyRegisteredStudents] = await query(
+        `SELECT id, name, email, phone, status, created_at
+         FROM users
+         WHERE role = 'STUDENT'
+         ORDER BY created_at DESC
+         LIMIT 6`
+      );
+
+      // 9. Recent Library Activities from Audit Logs
+      const [recentActivities] = await query(
+        `SELECT a.id, a.action, a.entity_type, a.entity_id, a.description, a.created_at, u.name as admin_name
+         FROM audit_logs a
+         JOIN users u ON a.admin_id = u.id
+         ORDER BY a.created_at DESC
+         LIMIT 10`
+      );
+
       return res.status(200).json({
         success: true,
         role: 'ADMIN',
@@ -102,11 +133,15 @@ const getDashboardStats = async (req, res, next) => {
           totalBooks: bookStats[0].total_books || 0,
           totalCopies: bookStats[0].total_copies || 0,
           availableBooks: bookStats[0].available_copies || 0,
-          totalStudents: studentStats[0].total_students || 0,
+          currentlyBorrowed: issuedStats[0].issued_books || 0,
           issuedBooks: issuedStats[0].issued_books || 0,
+          totalStudents: studentStats[0].total_students || 0,
           overdueBooks: overdueStats[0].overdue_books || 0,
           pendingFines: parseFloat(fineStats[0].pending_fines) || 0,
-          reservations: reservationStats[0].total_reservations || 0
+          collectedFines: parseFloat(collectedFineStats[0].collected_fines) || 0,
+          totalCollectedFines: parseFloat(collectedFineStats[0].collected_fines) || 0,
+          reservations: reservationStats[0].total_reservations || 0,
+          activeReservations: reservationStats[0].total_reservations || 0
         },
         charts: {
           mostBorrowed,
@@ -116,7 +151,10 @@ const getDashboardStats = async (req, res, next) => {
           ]
         },
         recentTransactions,
-        overdueList
+        overdueList,
+        recentlyAddedBooks,
+        recentlyRegisteredStudents,
+        recentActivities
       });
     } else {
       // STUDENT Dashboard & Personal Reading Analytics

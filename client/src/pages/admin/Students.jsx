@@ -140,6 +140,21 @@ export const Students = () => {
     }
   };
 
+  const handleStatusChange = async (studentId, newStatus) => {
+    try {
+      const res = await studentsApi.updateStatus(studentId, newStatus);
+      if (res.data?.success) {
+        toast.success(`Account status updated to ${newStatus}`);
+        fetchStudents(pagination.page);
+        if (studentDetails?.student?.id === studentId) {
+          openStudentDetails({ id: studentId });
+        }
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to update student status');
+    }
+  };
+
   const handleToggleStatus = async (student) => {
     try {
       const res = await studentsApi.toggleStatus(student.id);
@@ -213,6 +228,7 @@ export const Students = () => {
             <option value="all">All Account Statuses</option>
             <option value="ACTIVE">Active Privileges Only</option>
             <option value="INACTIVE">Deactivated Accounts</option>
+            <option value="SUSPENDED">Suspended Accounts</option>
           </select>
         </div>
       </Card>
@@ -298,7 +314,21 @@ export const Students = () => {
                     </td>
 
                     <td className="py-3 px-4">
-                      <Badge status={student.status} size="xs" />
+                      <select
+                        value={student.status}
+                        onChange={(e) => handleStatusChange(student.id, e.target.value)}
+                        className={`text-[11px] font-bold px-2 py-1 rounded-lg border focus:outline-none ${
+                          student.status === 'ACTIVE'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : student.status === 'SUSPENDED'
+                            ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                            : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                        }`}
+                      >
+                        <option value="ACTIVE">ACTIVE</option>
+                        <option value="INACTIVE">INACTIVE</option>
+                        <option value="SUSPENDED">SUSPENDED</option>
+                      </select>
                     </td>
 
                     <td className="py-3 px-4 text-right">
@@ -514,13 +544,13 @@ export const Students = () => {
             <div>
               <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-2 flex items-center gap-1.5">
                 <BookOpen className="w-4 h-4 text-brand-600" />
-                Currently Borrowed Books ({studentDetails.currentLoans?.length || 0})
+                Active Loans ({((studentDetails.activeLoans || studentDetails.currentLoans) || []).length})
               </h4>
-              {studentDetails.currentLoans?.length === 0 ? (
+              {((studentDetails.activeLoans || studentDetails.currentLoans) || []).length === 0 ? (
                 <p className="text-slate-400 py-3 italic">No books currently on loan.</p>
               ) : (
                 <div className="space-y-2">
-                  {studentDetails.currentLoans.map((loan) => (
+                  {(studentDetails.activeLoans || studentDetails.currentLoans).map((loan) => (
                     <div
                       key={loan.transaction_id}
                       className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between"
@@ -529,25 +559,63 @@ export const Students = () => {
                         <div className="font-bold text-slate-900 dark:text-white">
                           {loan.title}
                         </div>
-                        <div className="text-slate-400 text-[11px]">
+                        <div className="text-slate-400 text-[11px] mt-0.5">
                           Issued: {loan.issue_date?.split('T')[0]} | Due: {loan.due_date?.split('T')[0]}
+                          {loan.renewal_count > 0 && ` | Renewals: ${loan.renewal_count}`}
                         </div>
                       </div>
-                      <Badge status={loan.status} size="xs" />
+                      <div className="text-right">
+                        <Badge status={loan.status} size="xs" />
+                        {loan.days_remaining !== undefined && (
+                          <div className={`text-[10px] font-bold mt-1 ${loan.days_remaining < 0 ? 'text-rose-500' : 'text-emerald-500'}`}>
+                            {loan.days_remaining < 0 ? `${Math.abs(loan.days_remaining)}d overdue` : `${loan.days_remaining}d remaining`}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
               )}
             </div>
 
-            {/* Pending Fines */}
+            {/* Pending Reservations */}
+            <div>
+              <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-indigo-500" />
+                Pending Reservations ({(studentDetails.reservations || []).length})
+              </h4>
+              {(studentDetails.reservations || []).length === 0 ? (
+                <p className="text-slate-400 py-2 italic">No active reservation holds.</p>
+              ) : (
+                <div className="space-y-2">
+                  {studentDetails.reservations.map((res) => (
+                    <div
+                      key={res.id}
+                      className="p-2.5 rounded-xl border border-indigo-100 dark:border-indigo-950/60 bg-indigo-50/40 dark:bg-indigo-950/20 flex items-center justify-between"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900 dark:text-white">
+                          {res.book_title}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Reserved on: {res.reservation_date ? res.reservation_date.split('T')[0] : '—'}
+                        </div>
+                      </div>
+                      <Badge status={res.status} size="xs" />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Pending & Paid Fines */}
             <div>
               <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-2 flex items-center gap-1.5">
                 <Receipt className="w-4 h-4 text-rose-500" />
                 Fines & Penalties ({studentDetails.fines?.length || 0})
               </h4>
               {studentDetails.fines?.length === 0 ? (
-                <p className="text-slate-400 py-3 italic">No pending fines for this student.</p>
+                <p className="text-slate-400 py-3 italic">No fines recorded for this student.</p>
               ) : (
                 <div className="space-y-2">
                   {studentDetails.fines.map((f) => (
@@ -561,6 +629,7 @@ export const Students = () => {
                         </div>
                         <div className="text-[11px] text-slate-400">
                           Recorded on {f.created_at?.split('T')[0]}
+                          {f.payment_method && ` • Paid via ${f.payment_method}`}
                         </div>
                       </div>
                       <div className="text-right">
@@ -589,13 +658,13 @@ export const Students = () => {
                 <div className="max-h-48 overflow-y-auto space-y-1.5">
                   {studentDetails.history.map((h) => (
                     <div
-                      key={h.id}
+                      key={h.id || h.transaction_id}
                       className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 flex items-center justify-between text-[11px]"
                     >
-                      <span className="font-medium text-slate-800 dark:text-slate-200">
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-xs">
                         {h.title}
                       </span>
-                      <span className="text-slate-400">
+                      <span className="text-slate-400 shrink-0">
                         Returned: {h.return_date?.split('T')[0]}
                       </span>
                     </div>
@@ -603,6 +672,36 @@ export const Students = () => {
                 </div>
               )}
             </div>
+
+            {/* Activity Timeline */}
+            {studentDetails.activity && studentDetails.activity.length > 0 && (
+              <div>
+                <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 text-brand-600" />
+                  Recent Activity Trail
+                </h4>
+                <div className="max-h-36 overflow-y-auto space-y-1.5">
+                  {studentDetails.activity.slice(0, 10).map((act, idx) => (
+                    <div
+                      key={idx}
+                      className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/30 flex items-center justify-between text-[11px]"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-brand-600 uppercase text-[9px] px-1.5 py-0.5 rounded bg-brand-50 dark:bg-brand-950/50">
+                          {act.type}
+                        </span>
+                        <span className="text-slate-700 dark:text-slate-300 truncate max-w-[200px]">
+                          {act.book_title}
+                        </span>
+                      </div>
+                      <span className="text-slate-400 text-[10px]">
+                        {act.event_date ? new Date(act.event_date).toLocaleDateString() : '—'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Modal>

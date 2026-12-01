@@ -1,45 +1,72 @@
-const { query } = require('../config/db');
+const { query, getPool } = require('../config/db');
 const { createNotification } = require('../services/notificationService');
+const { parsePositiveInt, parsePagination } = require('../utils/validators');
 
 // POST /api/reservations
 const createReservation = async (req, res, next) => {
+  const pool = getPool();
+  const conn = await pool.getConnection();
   try {
-    const { bookId, userId: requestedUserId } = req.body;
-
-    // Student can only reserve for themselves; admin can reserve for any student
-    const targetUserId = (req.user.role === 'ADMIN' && requestedUserId) 
-      ? requestedUserId 
-      : req.user.id;
+    const { bookId: rawBookId, userId: requestedUserId } = req.body || {};
+    const bookId = parsePositiveInt(rawBookId);
 
     if (!bookId) {
       return res.status(400).json({
         success: false,
-        message: 'Book ID is required'
+        message: 'Valid Book ID is required'
       });
     }
 
-    // Check book exists
-    const [books] = await query('SELECT id, title, available_copies FROM books WHERE id = ?', [bookId]);
+    let targetUserId = req.user.id;
+    if (req.user.role === 'ADMIN' && requestedUserId !== undefined && requestedUserId !== null && requestedUserId !== '') {
+      const parsedUserId = parsePositiveInt(requestedUserId);
+      if (!parsedUserId) {
+        return res.status(400).json({ success: false, message: 'Invalid student user ID' });
+      }
+      targetUserId = parsedUserId;
+    }
+
+    await conn.beginTransaction();
+
+    // Lock book row to prevent concurrent checkout/reservation race conditions
+    const [books] = await conn.query(
+      'SELECT id, title, available_copies FROM books WHERE id = ? FOR UPDATE',
+      [bookId]
+    );
     if (books.length === 0) {
+      await conn.rollback();
       return res.status(404).json({ success: false, message: 'Book not found' });
     }
     const book = books[0];
 
     // Check if book already has available copies on the shelf
     if (book.available_copies > 0) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: `"${book.title}" is currently available on shelf (${book.available_copies} copy available). Please borrow directly.`
       });
     }
 
+    // Lock/verify target user
+    const [users] = await conn.query('SELECT id, status FROM users WHERE id = ? FOR UPDATE', [targetUserId]);
+    if (users.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'User account not found' });
+    }
+    if (users[0].status !== 'ACTIVE') {
+      await conn.rollback();
+      return res.status(400).json({ success: false, message: 'Account is inactive and cannot place reservations' });
+    }
+
     // Check duplicate WAITING reservation
-    const [existingRes] = await query(
+    const [existingRes] = await conn.query(
       `SELECT id FROM reservations WHERE user_id = ? AND book_id = ? AND status = 'WAITING'`,
       [targetUserId, bookId]
     );
 
     if (existingRes.length > 0) {
+      await conn.rollback();
       return res.status(409).json({
         success: false,
         message: 'You already have an active reservation for this book'
@@ -47,12 +74,13 @@ const createReservation = async (req, res, next) => {
     }
 
     // Check if student already has this book checked out
-    const [activeLoan] = await query(
+    const [activeLoan] = await conn.query(
       `SELECT id FROM transactions WHERE user_id = ? AND book_id = ? AND status IN ('ISSUED', 'OVERDUE')`,
       [targetUserId, bookId]
     );
 
     if (activeLoan.length > 0) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: 'You currently have this book borrowed. You cannot reserve it simultaneously.'
@@ -60,17 +88,19 @@ const createReservation = async (req, res, next) => {
     }
 
     // Create reservation
-    const [result] = await query(
+    const [result] = await conn.query(
       `INSERT INTO reservations (user_id, book_id, reservation_date, status, created_at)
        VALUES (?, ?, NOW(), 'WAITING', NOW())`,
       [targetUserId, bookId]
     );
 
     // Get position in queue
-    const [queuePos] = await query(
-      `SELECT COUNT(*) as pos FROM reservations WHERE book_id = ? AND status = 'WAITING' AND reservation_date <= NOW()`,
-      [bookId]
+    const [queuePos] = await conn.query(
+      `SELECT COUNT(*) as pos FROM reservations WHERE book_id = ? AND status = 'WAITING' AND id <= ?`,
+      [bookId, result.insertId]
     );
+
+    await conn.commit();
 
     // Notify student
     await createNotification(
@@ -87,7 +117,10 @@ const createReservation = async (req, res, next) => {
       queuePosition: queuePos[0].pos || 1
     });
   } catch (error) {
+    await conn.rollback().catch(() => {});
     next(error);
+  } finally {
+    conn.release();
   }
 };
 
@@ -95,10 +128,7 @@ const createReservation = async (req, res, next) => {
 const getAllReservations = async (req, res, next) => {
   try {
     const { status = 'all', search = '', page = 1, limit = 20 } = req.query;
-
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10)));
-    const offset = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, offset } = parsePagination(page, limit, 20, 100);
 
     let whereClauses = [];
     let params = [];
@@ -110,13 +140,16 @@ const getAllReservations = async (req, res, next) => {
     }
 
     if (status && status !== 'all') {
+      if (!['WAITING', 'FULFILLED', 'CANCELLED'].includes(status)) {
+        return res.status(400).json({ success: false, message: 'Invalid reservation status filter' });
+      }
       whereClauses.push('r.status = ?');
       params.push(status);
     }
 
-    if (search.trim()) {
+    if (typeof search === 'string' && search.trim()) {
       whereClauses.push('(u.name LIKE ? OR u.email LIKE ? OR b.title LIKE ? OR b.isbn LIKE ?)');
-      const term = `%${search.trim()}%`;
+      const term = `%${search.trim().slice(0, 100)}%`;
       params.push(term, term, term, term);
     }
 
@@ -164,8 +197,11 @@ const getAllReservations = async (req, res, next) => {
 // PUT /api/reservations/:id
 const updateReservationStatus = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const { status } = req.body;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid reservation ID' });
+    }
+    const { status } = req.body || {};
 
     if (!['WAITING', 'FULFILLED', 'CANCELLED'].includes(status)) {
       return res.status(400).json({
@@ -225,7 +261,10 @@ const updateReservationStatus = async (req, res, next) => {
 // DELETE /api/reservations/:id
 const deleteReservation = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid reservation ID' });
+    }
 
     const [existing] = await query('SELECT * FROM reservations WHERE id = ?', [id]);
     if (existing.length === 0) {

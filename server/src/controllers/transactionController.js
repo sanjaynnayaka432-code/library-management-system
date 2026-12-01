@@ -1,35 +1,56 @@
 const { query, getPool } = require('../config/db');
 const { getSetting, calculateFine } = require('../utils/fineCalculator');
 const { createNotification } = require('../services/notificationService');
+const { parsePositiveInt, parsePagination, parseValidDate } = require('../utils/validators');
 
 // POST /api/transactions/issue
 const issueBook = async (req, res, next) => {
   const pool = getPool();
   const conn = await pool.getConnection();
   try {
-    const { userId, bookId, customDueDate } = req.body;
+    const { userId: reqUserId, studentId, bookId: rawBookId, customDueDate } = req.body || {};
+    const userId = parsePositiveInt(reqUserId || studentId);
+    const bookId = parsePositiveInt(rawBookId);
 
     if (!userId || !bookId) {
       return res.status(400).json({
         success: false,
-        message: 'Both student and book must be selected'
+        message: 'Valid student ID and book ID are required'
       });
     }
 
-    // 1. Check student exists and is ACTIVE
-    const [students] = await conn.query('SELECT id, name, email, status FROM users WHERE id = ?', [userId]);
+    let customDueFormatted = null;
+    if (customDueDate !== undefined && customDueDate !== null && customDueDate !== '') {
+      customDueFormatted = parseValidDate(customDueDate);
+      if (!customDueFormatted) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid custom due date format (expected YYYY-MM-DD)'
+        });
+      }
+    }
+
+    await conn.beginTransaction();
+
+    // 1. Lock student row and verify ACTIVE status inside transaction to serialize concurrent issues
+    const [students] = await conn.query(
+      'SELECT id, name, email, status FROM users WHERE id = ? FOR UPDATE',
+      [userId]
+    );
     if (students.length === 0) {
+      await conn.rollback();
       return res.status(404).json({ success: false, message: 'Student account not found' });
     }
     const student = students[0];
     if (student.status !== 'ACTIVE') {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: `Student "${student.name}" account is inactive or disabled`
       });
     }
 
-    // 2. Check student's borrowing limit
+    // 2. Check student's borrowing limit inside transaction
     const maxBooksStr = await getSetting('max_books_per_student', '5');
     const maxBooks = parseInt(maxBooksStr, 10) || 5;
 
@@ -39,6 +60,7 @@ const issueBook = async (req, res, next) => {
     );
 
     if (activeLoans[0].count >= maxBooks) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: `Student has reached the maximum borrowing limit of ${maxBooks} books`
@@ -52,13 +74,12 @@ const issueBook = async (req, res, next) => {
     );
 
     if (alreadyBorrowed.length > 0) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: `Student already has an active copy of this book on loan`
       });
     }
-
-    await conn.beginTransaction();
 
     // 4. Lock book row and check available copies
     const [books] = await conn.query('SELECT id, title, available_copies FROM books WHERE id = ? FOR UPDATE', [bookId]);
@@ -77,16 +98,16 @@ const issueBook = async (req, res, next) => {
     }
 
     // 5. Determine due date (custom or default from settings)
-    let dueDateObj;
-    if (customDueDate) {
-      dueDateObj = new Date(customDueDate);
+    let dueDateFormatted;
+    if (customDueFormatted) {
+      dueDateFormatted = customDueFormatted;
     } else {
       const periodStr = await getSetting('borrowing_period_days', '14');
       const periodDays = parseInt(periodStr, 10) || 14;
-      dueDateObj = new Date();
+      const dueDateObj = new Date();
       dueDateObj.setDate(dueDateObj.getDate() + periodDays);
+      dueDateFormatted = dueDateObj.toISOString().split('T')[0];
     }
-    const dueDateFormatted = dueDateObj.toISOString().split('T')[0];
     const todayFormatted = new Date().toISOString().split('T')[0];
 
     // 6. Create transaction
@@ -145,13 +166,32 @@ const returnBook = async (req, res, next) => {
   const pool = getPool();
   const conn = await pool.getConnection();
   try {
-    const { transactionId, returnDate } = req.body;
+    const { transactionId: rawTransactionId, returnDate, customReturnDate } = req.body || {};
+    const transactionId = parsePositiveInt(rawTransactionId);
 
     if (!transactionId) {
       return res.status(400).json({
         success: false,
-        message: 'Transaction ID is required'
+        message: 'Valid Transaction ID is required'
       });
+    }
+
+    const rawRetDate = returnDate || customReturnDate;
+    let retDateFormatted;
+    let retDate;
+    if (rawRetDate !== undefined && rawRetDate !== null && rawRetDate !== '') {
+      const parsedDate = parseValidDate(rawRetDate);
+      if (!parsedDate) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid return date format (expected YYYY-MM-DD)'
+        });
+      }
+      retDateFormatted = parsedDate;
+      retDate = new Date(`${parsedDate}T00:00:00Z`);
+    } else {
+      retDate = new Date();
+      retDateFormatted = retDate.toISOString().split('T')[0];
     }
 
     await conn.beginTransaction();
@@ -179,9 +219,6 @@ const returnBook = async (req, res, next) => {
       });
     }
 
-    const retDate = returnDate ? new Date(returnDate) : new Date();
-    const retDateFormatted = retDate.toISOString().split('T')[0];
-
     // Calculate fine if overdue
     const fineCalculation = await calculateFine(trans.due_date, retDate);
     const fineAmount = fineCalculation.amount;
@@ -194,8 +231,11 @@ const returnBook = async (req, res, next) => {
       [retDateFormatted, fineAmount, transactionId]
     );
 
-    // 2. Increment book available copies
-    await conn.query('UPDATE books SET available_copies = available_copies + 1, updated_at = NOW() WHERE id = ?', [trans.book_id]);
+    // 2. Increment book available copies safely capped at total_copies
+    await conn.query(
+      'UPDATE books SET available_copies = LEAST(total_copies, available_copies + 1), updated_at = NOW() WHERE id = ?',
+      [trans.book_id]
+    );
 
     // 3. Create fine record if late
     let fineRecordId = null;
@@ -290,9 +330,7 @@ const getAllTransactions = async (req, res, next) => {
       limit = 15 
     } = req.query;
 
-    const pageNum = Math.max(1, parseInt(page, 10));
-    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10)));
-    const offset = (pageNum - 1) * limitNum;
+    const { pageNum, limitNum, offset } = parsePagination(page, limit, 15, 100);
 
     let whereClauses = [];
     let params = [];
@@ -302,16 +340,27 @@ const getAllTransactions = async (req, res, next) => {
       whereClauses.push('t.user_id = ?');
       params.push(req.user.id);
     } else if (userId) {
+      const parsedUserId = parsePositiveInt(userId);
+      if (!parsedUserId) {
+        return res.status(400).json({ success: false, message: 'Invalid user ID filter' });
+      }
       whereClauses.push('t.user_id = ?');
-      params.push(parseInt(userId, 10));
+      params.push(parsedUserId);
     }
 
     if (bookId) {
+      const parsedBookId = parsePositiveInt(bookId);
+      if (!parsedBookId) {
+        return res.status(400).json({ success: false, message: 'Invalid book ID filter' });
+      }
       whereClauses.push('t.book_id = ?');
-      params.push(parseInt(bookId, 10));
+      params.push(parsedBookId);
     }
 
     if (status && status !== 'all') {
+      if (!['ISSUED', 'RETURNED', 'OVERDUE'].includes(status)) {
+        return res.status(400).json({ success: false, message: 'Invalid transaction status filter' });
+      }
       if (status === 'OVERDUE') {
         whereClauses.push("(t.status = 'OVERDUE' OR (t.status = 'ISSUED' AND t.due_date < CURRENT_DATE))");
       } else {
@@ -321,18 +370,26 @@ const getAllTransactions = async (req, res, next) => {
     }
 
     if (startDate) {
+      const validStart = parseValidDate(startDate);
+      if (!validStart) {
+        return res.status(400).json({ success: false, message: 'Invalid startDate format (expected YYYY-MM-DD)' });
+      }
       whereClauses.push('t.issue_date >= ?');
-      params.push(startDate);
+      params.push(validStart);
     }
 
     if (endDate) {
+      const validEnd = parseValidDate(endDate);
+      if (!validEnd) {
+        return res.status(400).json({ success: false, message: 'Invalid endDate format (expected YYYY-MM-DD)' });
+      }
       whereClauses.push('t.issue_date <= ?');
-      params.push(endDate);
+      params.push(validEnd);
     }
 
-    if (search.trim()) {
+    if (typeof search === 'string' && search.trim()) {
       whereClauses.push('(u.name LIKE ? OR u.email LIKE ? OR b.title LIKE ? OR b.author LIKE ? OR b.isbn LIKE ?)');
-      const term = `%${search.trim()}%`;
+      const term = `%${search.trim().slice(0, 100)}%`;
       params.push(term, term, term, term, term);
     }
 
@@ -386,7 +443,10 @@ const getAllTransactions = async (req, res, next) => {
 // GET /api/transactions/:id
 const getTransactionById = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID' });
+    }
 
     const [transactions] = await query(
       `SELECT 
@@ -445,23 +505,30 @@ const borrowBook = async (req, res, next) => {
   const conn = await pool.getConnection();
   try {
     const userId = req.user.id;
-    const { bookId } = req.body;
+    const bookId = parsePositiveInt((req.body || {}).bookId);
 
     if (!bookId) {
-      return res.status(400).json({ success: false, message: 'Book ID is required' });
+      return res.status(400).json({ success: false, message: 'Valid Book ID is required' });
     }
 
-    // 1. Check student exists and is ACTIVE
-    const [students] = await conn.query('SELECT id, name, email, status FROM users WHERE id = ?', [userId]);
+    await conn.beginTransaction();
+
+    // 1. Lock student row and verify ACTIVE status inside transaction to prevent concurrent race conditions
+    const [students] = await conn.query(
+      'SELECT id, name, email, status FROM users WHERE id = ? FOR UPDATE',
+      [userId]
+    );
     if (students.length === 0) {
+      await conn.rollback();
       return res.status(404).json({ success: false, message: 'Student account not found' });
     }
     const student = students[0];
     if (student.status !== 'ACTIVE') {
+      await conn.rollback();
       return res.status(400).json({ success: false, message: 'Your student account is inactive. Please contact the librarian.' });
     }
 
-    // 2. Check borrowing limit
+    // 2. Check borrowing limit inside transaction
     const maxBooksStr = await getSetting('max_books_per_student', '5');
     const maxBooks = parseInt(maxBooksStr, 10) || 5;
 
@@ -471,6 +538,7 @@ const borrowBook = async (req, res, next) => {
     );
 
     if (activeLoans[0].count >= maxBooks) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: `You have reached your maximum borrowing allowance of ${maxBooks} simultaneous books.`
@@ -483,13 +551,12 @@ const borrowBook = async (req, res, next) => {
       [userId, bookId]
     );
     if (alreadyBorrowed.length > 0) {
+      await conn.rollback();
       return res.status(400).json({
         success: false,
         message: 'You currently have an active borrowed copy of this book.'
       });
     }
-
-    await conn.beginTransaction();
 
     // 4. Lock book row and check available copies
     const [books] = await conn.query('SELECT id, title, available_copies FROM books WHERE id = ? FOR UPDATE', [bookId]);
@@ -570,9 +637,20 @@ const renewBook = async (req, res, next) => {
   const pool = getPool();
   const conn = await pool.getConnection();
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID' });
+    }
     const { customDueDate } = req.body || {};
     const requester = req.user;
+
+    let validatedCustomDue = null;
+    if (customDueDate && requester.role === 'ADMIN') {
+      validatedCustomDue = parseValidDate(customDueDate);
+      if (!validatedCustomDue) {
+        return res.status(400).json({ success: false, message: 'Invalid customDueDate format (expected YYYY-MM-DD)' });
+      }
+    }
 
     await conn.beginTransaction();
 
@@ -685,12 +763,8 @@ const renewBook = async (req, res, next) => {
     // 9. Calculate new extended due date
     const oldDueDateFormatted = trans.due_date_str || (trans.due_date instanceof Date ? trans.due_date.toISOString().split('T')[0] : String(trans.due_date).split('T')[0]);
     let newDueDateFormatted;
-    if (customDueDate && requester.role === 'ADMIN') {
-      const customDate = new Date(customDueDate);
-      const y = customDate.getFullYear();
-      const m = String(customDate.getMonth() + 1).padStart(2, '0');
-      const d = String(customDate.getDate()).padStart(2, '0');
-      newDueDateFormatted = `${y}-${m}-${d}`;
+    if (validatedCustomDue && requester.role === 'ADMIN') {
+      newDueDateFormatted = validatedCustomDue;
     } else {
       const renewalDaysStr = await getSetting('renewal_period_days', await getSetting('borrowing_period_days', '14'));
       const renewalDays = parseInt(renewalDaysStr, 10) || 14;
@@ -755,7 +829,10 @@ const renewBook = async (req, res, next) => {
 // GET /api/transactions/:id/renewals
 const getRenewalHistory = async (req, res, next) => {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ success: false, message: 'Invalid transaction ID' });
+    }
 
     const [transactions] = await query('SELECT * FROM transactions WHERE id = ?', [id]);
     if (transactions.length === 0) {

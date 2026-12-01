@@ -2,31 +2,46 @@ const bcrypt = require('bcryptjs');
 const { query } = require('../config/db');
 const { generateToken } = require('../config/jwt');
 const { createNotification } = require('../services/notificationService');
+const { isValidEmail, isValidSafeUrl } = require('../utils/validators');
 
 // POST /api/auth/register
 const register = async (req, res, next) => {
   try {
-    const { name, email, password, phone } = req.body;
+    const { name, email, password, phone } = req.body || {};
 
-    if (!name || !email || !password) {
+    if (!name || typeof name !== 'string' || !email || !password || typeof password !== 'string') {
       return res.status(400).json({
         success: false,
         message: 'Name, email, and password are required'
       });
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    const trimmedName = name.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Name must be between 2 and 100 characters'
+      });
+    }
+
+    if (!isValidEmail(email)) {
       return res.status(400).json({
         success: false,
         message: 'Please provide a valid email address'
       });
     }
 
-    if (password.length < 6) {
+    if (password.length < 6 || password.length > 72) {
       return res.status(400).json({
         success: false,
-        message: 'Password must be at least 6 characters long'
+        message: 'Password must be between 6 and 72 characters'
+      });
+    }
+
+    if (phone !== undefined && phone !== null && String(phone).trim().length > 20) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phone number cannot exceed 20 characters'
       });
     }
 
@@ -86,10 +101,17 @@ const login = async (req, res, next) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (!email || typeof email !== 'string' || !password || typeof password !== 'string') {
       return res.status(400).json({
         success: false,
         message: 'Email and password are required'
+      });
+    }
+
+    if (password.length > 128) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid email or password'
       });
     }
 
@@ -172,17 +194,30 @@ const getMe = async (req, res, next) => {
 // PUT /api/auth/profile
 const updateProfile = async (req, res, next) => {
   try {
-    const { name, phone, profile_image, profileImage } = req.body;
+    const { name, phone, profile_image, profileImage } = req.body || {};
     const userId = req.user.id;
 
-    if (!name || name.trim() === '') {
+    if (!name || typeof name !== 'string' || name.trim().length < 2 || name.trim().length > 100) {
       return res.status(400).json({
         success: false,
-        message: 'Name is required'
+        message: 'Name must be between 2 and 100 characters'
+      });
+    }
+
+    if (phone !== undefined && phone !== null && String(phone).trim().length > 20) {
+      return res.status(400).json({
+        success: false,
+        message: 'Phone number cannot exceed 20 characters'
       });
     }
 
     const imageToSave = profile_image !== undefined ? profile_image : (profileImage !== undefined ? profileImage : null);
+    if (imageToSave !== null && !isValidSafeUrl(imageToSave)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Profile image must be a valid http:// or https:// URL'
+      });
+    }
 
     if (imageToSave !== null) {
       await query(
@@ -262,20 +297,20 @@ const getProfileStats = async (req, res, next) => {
 // PUT /api/auth/change-password
 const changePassword = async (req, res, next) => {
   try {
-    const { currentPassword, newPassword } = req.body;
+    const { currentPassword, newPassword } = req.body || {};
     const userId = req.user.id;
 
-    if (!currentPassword || !newPassword) {
+    if (!currentPassword || typeof currentPassword !== 'string' || !newPassword || typeof newPassword !== 'string') {
       return res.status(400).json({
         success: false,
         message: 'Current password and new password are required'
       });
     }
 
-    if (newPassword.length < 6) {
+    if (newPassword.length < 6 || newPassword.length > 72) {
       return res.status(400).json({
         success: false,
-        message: 'New password must be at least 6 characters long'
+        message: 'New password must be between 6 and 72 characters'
       });
     }
 

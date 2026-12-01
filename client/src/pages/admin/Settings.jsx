@@ -23,8 +23,11 @@ export const Settings = () => {
     max_books_per_student: '5',
     max_renewal_limit: '2',
     renewal_period_days: '14',
+    reservation_hold_days: '3',
     library_name: 'LibXVerse — Smart Library Management System',
     contact_email: 'librarian@libxverse.edu',
+    library_contact_phone: '+91 80 1234 5678',
+    notification_email_enabled: 'true',
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -156,12 +159,12 @@ export const Settings = () => {
           </div>
         </Card>
 
-        {/* Loan Renewal Engine Policies */}
+        {/* Loan Renewal & Reservation Policies */}
         <Card
-          title="Loan Renewal Engine Policies"
-          subtitle="Define maximum renewal boundaries and loan extension parameters"
+          title="Loan Renewal & Reservation Policies"
+          subtitle="Define maximum renewal boundaries and reservation hold parameters"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
                 <RotateCcw className="w-3.5 h-3.5 text-brand-600" />
@@ -178,7 +181,7 @@ export const Settings = () => {
                 className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
               <span className="text-[10px] text-slate-400 mt-1 block">
-                Maximum number of times a single book loan may be extended
+                Maximum extensions per active book loan
               </span>
             </div>
 
@@ -198,7 +201,27 @@ export const Settings = () => {
                 className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
               <span className="text-[10px] text-slate-400 mt-1 block">
-                Days added to due date for each successful renewal cycle
+                Days added to due date per renewal
+              </span>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-amber-500" />
+                Reservation Hold Window (Days) *
+              </label>
+              <input
+                type="number"
+                required
+                min="1"
+                max="14"
+                name="reservation_hold_days"
+                value={formData.reservation_hold_days ?? '3'}
+                onChange={handleChange}
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+              <span className="text-[10px] text-slate-400 mt-1 block">
+                Days a reserved returned book is held before release
               </span>
             </div>
           </div>
@@ -206,10 +229,10 @@ export const Settings = () => {
 
         {/* Institution Info */}
         <Card
-          title="Library Identity"
-          subtitle="Display metadata used on receipts and notification headers"
+          title="Library Identity & Communications"
+          subtitle="Display metadata used on receipts, notification headers, and overdue alerts"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <div>
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Library Name
@@ -238,6 +261,34 @@ export const Settings = () => {
                 className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
               />
             </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Helpdesk Phone
+              </label>
+              <input
+                type="text"
+                name="library_contact_phone"
+                value={formData.library_contact_phone || ''}
+                onChange={handleChange}
+                placeholder="+91 80 1234 5678"
+                className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-500"
+              />
+            </div>
+          </div>
+
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+            <input
+              type="checkbox"
+              id="notification_email_enabled"
+              name="notification_email_enabled"
+              checked={formData.notification_email_enabled === 'true' || formData.notification_email_enabled === true}
+              onChange={(e) => setFormData(prev => ({ ...prev, notification_email_enabled: e.target.checked ? 'true' : 'false' }))}
+              className="w-4 h-4 rounded text-brand-600 focus:ring-brand-500"
+            />
+            <label htmlFor="notification_email_enabled" className="text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+              Enable Automated Overdue Email Notifications & System Alerts
+            </label>
           </div>
         </Card>
 

@@ -30,7 +30,12 @@ import {
   TrendingUp,
   Brain,
   Microscope,
-  Trophy
+  Trophy,
+  Globe,
+  ExternalLink,
+  Upload,
+  CheckCircle,
+  AlertCircle
 } from 'lucide-react';
 import { booksApi, categoriesApi, reservationsApi, transactionsApi, favoritesApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -41,14 +46,16 @@ import Badge from '../../components/common/Badge';
 import Pagination from '../../components/common/Pagination';
 import LoadingSpinner from '../../components/common/LoadingSpinner';
 import EmptyState from '../../components/common/EmptyState';
+import BookCover from '../../components/common/BookCover';
+import AdminImportBookModal from '../../components/common/AdminImportBookModal';
 
 export const BookCatalog = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, isAdmin } = useAuth();
   const toast = useToast();
 
-  // Tab mode: 'catalog' (full searchable grid) or 'discovery' (curated shelves)
+  // Tab mode: 'catalog' (full searchable grid), 'discovery' (curated shelves), or 'global' (worldwide API discovery)
   const [activeTab, setActiveTab] = useState('catalog');
 
   // Main Catalog State
@@ -75,6 +82,22 @@ export const BookCatalog = () => {
   const [discoverySections, setDiscoverySections] = useState([]);
   const [loadingDiscovery, setLoadingDiscovery] = useState(false);
 
+  // Global Book Discovery State
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalSearchType, setGlobalSearchType] = useState('all');
+  const [globalSourceFilter, setGlobalSourceFilter] = useState('all');
+  const [globalSortBy, setGlobalSortBy] = useState('relevance');
+  const [globalBooks, setGlobalBooks] = useState([]);
+  const [globalCounts, setGlobalCounts] = useState(null);
+  const [globalSourceStatus, setGlobalSourceStatus] = useState(null);
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalError, setGlobalError] = useState('');
+  const [globalPagination, setGlobalPagination] = useState({ page: 1, limit: 16, total: 0, totalPages: 1 });
+  const [suggestions, setSuggestions] = useState([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [importModalBook, setImportModalBook] = useState(null);
+  const suggestRef = useRef(null);
+
   // Action loaders
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
@@ -89,6 +112,12 @@ export const BookCatalog = () => {
   // Load URL query params if any
   useEffect(() => {
     const params = new URLSearchParams(location.search);
+    if (params.get('tab') === 'global') setActiveTab('global');
+    if (params.get('tab') === 'discovery') setActiveTab('discovery');
+    if (params.get('q')) {
+      setGlobalQuery(params.get('q'));
+      setActiveTab('global');
+    }
     if (params.get('search')) setSearch(params.get('search'));
     if (params.get('category')) setCategoryFilter(params.get('category'));
     if (params.get('author')) setAuthorFilter(params.get('author'));
@@ -177,6 +206,92 @@ export const BookCatalog = () => {
       fetchDiscovery();
     }
   }, [activeTab]);
+
+  // Close autocomplete suggestions when clicking outside
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (suggestRef.current && !suggestRef.current.contains(e.target)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  // Debounced autocomplete suggestions for Global Discovery
+  useEffect(() => {
+    if (activeTab !== 'global' || globalQuery.trim().length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await booksApi.globalSuggestions(globalQuery.trim());
+        if (res.data?.success) {
+          setSuggestions(res.data.suggestions || []);
+        }
+      } catch {
+        setSuggestions([]);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [globalQuery, activeTab]);
+
+  // Perform Global Search across Local + Google Books + Open Library
+  const performGlobalSearch = useCallback(async (page = 1, overrideQuery) => {
+    const qToSearch = (overrideQuery !== undefined ? overrideQuery : globalQuery).trim();
+    if (qToSearch.length < 2) {
+      setGlobalBooks([]);
+      setGlobalCounts(null);
+      return;
+    }
+
+    try {
+      setGlobalLoading(true);
+      setGlobalError('');
+      setShowSuggestions(false);
+      const res = await booksApi.globalSearch({
+        q: qToSearch,
+        searchType: globalSearchType,
+        source: globalSourceFilter,
+        sortBy: globalSortBy,
+        page,
+        limit: 16
+      });
+      if (res.data?.success) {
+        setGlobalBooks(res.data.books || []);
+        setGlobalCounts(res.data.counts || null);
+        setGlobalSourceStatus(res.data.sourceStatus || null);
+        setGlobalPagination(res.data.pagination || { page: 1, limit: 16, total: 0, totalPages: 1 });
+      }
+    } catch (err) {
+      setGlobalError(err.response?.data?.message || 'Unable to complete worldwide book search right now.');
+    } finally {
+      setGlobalLoading(false);
+    }
+  }, [globalQuery, globalSearchType, globalSourceFilter, globalSortBy]);
+
+  useEffect(() => {
+    if (activeTab === 'global' && globalQuery.trim().length >= 2) {
+      performGlobalSearch(1);
+    }
+  }, [globalSearchType, globalSourceFilter, globalSortBy]);
+
+  const handleGlobalSubmit = (e) => {
+    e.preventDefault();
+    if (globalQuery.trim().length < 2) {
+      toast.warning('Enter at least 2 characters to search worldwide book catalogs');
+      return;
+    }
+    performGlobalSearch(1);
+  };
+
+  const openGlobalWithQuery = (qText) => {
+    const nextQ = qText || search || 'Computer Science';
+    setGlobalQuery(nextQ);
+    setActiveTab('global');
+    setTimeout(() => performGlobalSearch(1, nextQ), 0);
+  };
 
   // Reset Filters
   const handleClearFilters = () => {
@@ -331,12 +446,12 @@ export const BookCatalog = () => {
         <div className="absolute right-32 bottom-0 -mb-16 w-64 h-64 bg-accent-cyan/20 rounded-full blur-2xl pointer-events-none" />
       </div>
 
-      {/* Primary Navigation Tabs: Catalog Search vs Curated Discovery */}
-      <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-        <div className="flex items-center gap-2 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-2xl">
+      {/* Primary Navigation Tabs: Catalog Search vs Curated Discovery vs Global Book Discovery */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-2xl overflow-x-auto max-w-full">
           <button
             onClick={() => setActiveTab('catalog')}
-            className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
               activeTab === 'catalog'
                 ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -347,15 +462,27 @@ export const BookCatalog = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('global')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
+              activeTab === 'global'
+                ? 'bg-gradient-to-r from-brand-600 to-indigo-600 text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Globe className="w-4 h-4" />
+            <span>Global Book Discovery</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('discovery')}
-            className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
               activeTab === 'discovery'
                 ? 'bg-white dark:bg-slate-900 text-brand-600 dark:text-brand-400 shadow-sm'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             <Compass className="w-4 h-4" />
-            <span>Discovery Shelves (12 Collections)</span>
+            <span>Discovery Shelves (12)</span>
           </button>
         </div>
 
@@ -620,12 +747,17 @@ export const BookCatalog = () => {
             <Card className="p-12 text-center">
               <EmptyState
                 icon={BookOpen}
-                title="No books match your criteria"
-                description="We couldn't find any catalog entries matching your query or selected filters. Try broadening your search or resetting filters."
+                title="No books match your local catalog criteria"
+                description="We couldn't find matching titles in campus inventory. Search Google Books & Open Library worldwide to discover this book externally!"
                 action={
-                  <Button variant="primary" onClick={handleClearFilters} className="mt-4">
-                    Reset Catalog Filters
-                  </Button>
+                  <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+                    <Button variant="primary" icon={Globe} onClick={() => openGlobalWithQuery(search)}>
+                      Search Worldwide{search ? ` for "${search}"` : ''}
+                    </Button>
+                    <Button variant="outline" onClick={handleClearFilters}>
+                      Reset Local Filters
+                    </Button>
+                  </div>
                 }
               />
             </Card>
@@ -644,11 +776,10 @@ export const BookCatalog = () => {
                     >
                       {/* Book Cover */}
                       <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                        <img
+                        <BookCover
                           src={book.cover_image}
                           alt={book.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                          className="group-hover:scale-105 transition-transform duration-500"
                         />
 
                         {/* Scrim Overlay */}
@@ -849,11 +980,10 @@ export const BookCatalog = () => {
                       >
                         {/* Cover */}
                         <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-                          <img
+                          <BookCover
                             src={book.cover_image}
                             alt={book.title}
-                            loading="lazy"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                            className="group-hover:scale-105 transition-transform duration-500"
                           />
                           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-black/20 pointer-events-none" />
 
@@ -905,6 +1035,395 @@ export const BookCatalog = () => {
             ))
           )}
         </div>
+      )}
+
+      {/* =========================================================================
+          TAB 3: GLOBAL BOOK DISCOVERY (Local + Google Books + Open Library)
+      ========================================================================= */}
+      {activeTab === 'global' && (
+        <div className="space-y-6 animate-fade-in">
+          {/* Global Search & Filter Glass Card */}
+          <Card className="p-4 sm:p-6 overflow-visible" bodyClassName="p-0 overflow-visible">
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base sm:text-lg font-display font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Globe className="w-5 h-5 text-brand-500" />
+                    <span>Global Book Discovery Engine</span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Search our local LibXVerse holdings alongside Google Books and Open Library worldwide catalogs
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 text-[11px]">
+                  {['Atomic Habits', 'System Design', 'Clean Code', '9780262046305'].map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      onClick={() => openGlobalWithQuery(sample)}
+                      className="px-2.5 py-1 rounded-full bg-brand-500/10 hover:bg-brand-500/20 text-brand-600 dark:text-brand-300 font-semibold transition-colors"
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleGlobalSubmit} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                {/* Search Input with Live Autocomplete Dropdown */}
+                <div className="sm:col-span-6 relative" ref={suggestRef}>
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 z-10" />
+                  <input
+                    type="text"
+                    value={globalQuery}
+                    onFocus={() => suggestions.length > 0 && setShowSuggestions(true)}
+                    onChange={(e) => {
+                      setGlobalQuery(e.target.value);
+                      setShowSuggestions(true);
+                    }}
+                    placeholder="Search ANY book in the world by title, author, ISBN, publisher..."
+                    className="glass-input w-full pl-10 pr-4 py-2.5 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                  />
+
+                  {showSuggestions && suggestions.length > 0 && (
+                    <div className="absolute left-0 right-0 mt-1.5 bg-white/95 dark:bg-dark-900/95 backdrop-blur-2xl rounded-2xl shadow-2xl border border-slate-200/80 dark:border-white/10 py-1.5 z-50 max-h-64 overflow-y-auto">
+                      {suggestions.map((sug, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setGlobalQuery(sug.label);
+                            setShowSuggestions(false);
+                            performGlobalSearch(1, sug.label);
+                          }}
+                          className="w-full px-3.5 py-2 text-left hover:bg-brand-500/10 flex items-center justify-between gap-2 text-xs transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 dark:text-white truncate">{sug.label}</p>
+                            <p className="text-[11px] text-slate-500 truncate">{sug.sublabel}</p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase shrink-0 ${
+                              sug.source === 'local'
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                            }`}
+                          >
+                            {sug.source === 'local' ? 'In Library' : 'Global'}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Search-By Field */}
+                <div className="sm:col-span-2">
+                  <select
+                    value={globalSearchType}
+                    onChange={(e) => setGlobalSearchType(e.target.value)}
+                    className="glass-input w-full px-3 py-2.5 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none"
+                  >
+                    <option value="all">All Fields</option>
+                    <option value="title">Title</option>
+                    <option value="author">Author</option>
+                    <option value="isbn">ISBN</option>
+                    <option value="publisher">Publisher</option>
+                    <option value="subject">Subject</option>
+                  </select>
+                </div>
+
+                {/* Sort Selector */}
+                <div className="sm:col-span-2">
+                  <select
+                    value={globalSortBy}
+                    onChange={(e) => setGlobalSortBy(e.target.value)}
+                    className="glass-input w-full px-3 py-2.5 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none"
+                  >
+                    <option value="relevance">Relevance</option>
+                    <option value="title_asc">Title A–Z</option>
+                    <option value="year_desc">Year (Newest)</option>
+                    <option value="year_asc">Year (Oldest)</option>
+                  </select>
+                </div>
+
+                {/* Submit Button */}
+                <div className="sm:col-span-2">
+                  <Button type="submit" variant="primary" size="sm" icon={Search} isLoading={globalLoading} className="w-full h-full">
+                    Discover
+                  </Button>
+                </div>
+              </form>
+
+              {/* Source & Availability Filter Pills */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 mr-1">Filter:</span>
+                  {[
+                    { id: 'all', label: 'All Results' },
+                    { id: 'local', label: 'Available in LibXVerse' },
+                    { id: 'external', label: 'External Only' },
+                    { id: 'google', label: 'Google Books' },
+                    { id: 'openlibrary', label: 'Open Library' },
+                    { id: 'preview', label: 'Preview Available' }
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setGlobalSourceFilter(f.id)}
+                      className={`px-3 py-1 rounded-xl text-[11px] font-semibold transition-all ${
+                        globalSourceFilter === f.id
+                          ? 'bg-brand-600 text-white shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {globalCounts && (
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">
+                    Combined {globalCounts.merged} unique titles (Local: {globalCounts.local}, Google: {globalCounts.googleBooks}, Open Library: {globalCounts.openLibrary})
+                  </div>
+                )}
+              </div>
+            </div>
+          </Card>
+
+          {/* Per-Source Health Warning (if one external source failed gracefully) */}
+          {globalSourceStatus && (globalSourceStatus.googleBooks === 'error' || globalSourceStatus.openLibrary === 'error') && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-amber-500" />
+              <span>
+                One external catalog provider experienced a timeout or rate limit (
+                {globalSourceStatus.googleBooks === 'error' ? 'Google Books unavailable ' : ''}
+                {globalSourceStatus.openLibrary === 'error' ? 'Open Library unavailable' : ''}
+                ). Showing available results from healthy sources.
+              </span>
+            </div>
+          )}
+
+          {globalError && (
+            <div className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{globalError}</span>
+            </div>
+          )}
+
+          {/* Results Grid */}
+          {globalLoading ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+              {[...Array(8)].map((_, i) => (
+                <div
+                  key={i}
+                  className="rounded-3xl bg-slate-100 dark:bg-slate-800/40 p-4 h-[430px] animate-pulse flex flex-col justify-between"
+                >
+                  <div className="w-full aspect-[3/4] bg-slate-200 dark:bg-slate-700/60 rounded-2xl" />
+                  <div className="space-y-2 mt-4">
+                    <div className="h-4 bg-slate-200 dark:bg-slate-700/60 rounded w-3/4" />
+                    <div className="h-3 bg-slate-200 dark:bg-slate-700/60 rounded w-1/2" />
+                  </div>
+                  <div className="h-8 bg-slate-200 dark:bg-slate-700/60 rounded-xl mt-4" />
+                </div>
+              ))}
+            </div>
+          ) : globalBooks.length === 0 ? (
+            <Card className="p-12 text-center">
+              <EmptyState
+                icon={Globe}
+                title={globalQuery.trim().length < 2 ? 'Search Any Book Worldwide' : 'No matching worldwide editions found'}
+                description={
+                  globalQuery.trim().length < 2
+                    ? 'Enter a book title, author, ISBN, publisher, or subject above to discover books across LibXVerse, Google Books, and Open Library.'
+                    : 'Try simplifying your query, switching the Search-By field, or clearing source filters.'
+                }
+              />
+            </Card>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                {globalBooks.map((book) => {
+                  const isInLibrary = Boolean(book.isLocal && book.localBookId);
+                  const isAvailable = Boolean(book.availableInLibrary);
+
+                  const goToDetails = () => {
+                    if (isInLibrary) {
+                      navigate(`/books/${book.localBookId}`);
+                    } else {
+                      navigate(`/books/external/${encodeURIComponent(book.externalId)}`, {
+                        state: { externalBook: book }
+                      });
+                    }
+                  };
+
+                  return (
+                    <div
+                      key={book.externalId}
+                      className="glass-card group relative flex flex-col rounded-3xl overflow-hidden"
+                    >
+                      {/* Cover */}
+                      <div
+                        onClick={goToDetails}
+                        className="relative aspect-[3/4] w-full overflow-hidden bg-slate-100 dark:bg-slate-800 cursor-pointer"
+                      >
+                        <BookCover
+                          src={book.cover_image}
+                          alt={book.title}
+                          className="group-hover:scale-105 transition-transform duration-500"
+                        />
+                        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-transparent to-black/25 pointer-events-none" />
+
+                        {/* Top Ownership / Availability Badges */}
+                        <div className="absolute top-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5">
+                          {isInLibrary ? (
+                            <Badge variant={isAvailable ? 'success' : 'warning'} size="xs" className="shadow-md backdrop-blur-md font-bold">
+                              {isAvailable ? `Available in LibXVerse (${book.available_copies})` : 'Checked Out Locally'}
+                            </Badge>
+                          ) : (
+                            <Badge variant="info" size="xs" className="shadow-md backdrop-blur-md font-bold">
+                              External Listing
+                            </Badge>
+                          )}
+
+                          {book.previewAvailable && (
+                            <span className="px-2 py-0.5 rounded-full bg-cyan-500/85 text-white text-[9px] font-extrabold uppercase tracking-wider shadow">
+                              Preview
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Bottom Source & Category */}
+                        <div className="absolute bottom-3 left-3 right-3 text-white pointer-events-none">
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold">
+                            <span className="uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/20 backdrop-blur-md truncate max-w-[140px]">
+                              {book.category_name || 'General'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-black/50 backdrop-blur-md text-slate-200 truncate">
+                              {book.source}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Body */}
+                      <div className="flex-1 p-4 flex flex-col justify-between">
+                        <div>
+                          <h3
+                            onClick={goToDetails}
+                            className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2 hover:text-brand-600 dark:hover:text-brand-400 cursor-pointer transition-colors"
+                          >
+                            {book.title}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-1">
+                            by <span className="font-semibold text-slate-700 dark:text-slate-300">{book.author}</span>
+                          </p>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            {book.publication_year && <span>{book.publication_year}</span>}
+                            {book.pageCount && (
+                              <>
+                                <span>•</span>
+                                <span>{book.pageCount} pp</span>
+                              </>
+                            )}
+                            {book.isbn && (
+                              <>
+                                <span>•</span>
+                                <span className="font-mono">{book.isbn}</span>
+                              </>
+                            )}
+                          </div>
+
+                          <div className="mt-2">
+                            {isInLibrary ? (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                                <CheckCircle className="w-3 h-3" />
+                                Available in LibXVerse Library
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-slate-400">
+                                Not Available in Our Library
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Actions */}
+                        <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon={Eye}
+                            onClick={goToDetails}
+                            className="flex-1 text-[11px]"
+                          >
+                            View Details
+                          </Button>
+
+                          {book.previewLink && (
+                            <a
+                              href={book.previewLink}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 border border-cyan-500/25 transition-colors"
+                              title="Preview on official external source"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Preview
+                            </a>
+                          )}
+
+                          {isAdmin && !isInLibrary && (
+                            <Button
+                              variant="primary"
+                              size="xs"
+                              icon={Upload}
+                              onClick={() => setImportModalBook(book)}
+                              className="w-full text-[11px]"
+                            >
+                              Import to Library
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {globalPagination.totalPages > 1 && (
+                <div className="mt-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-2xl glass-panel">
+                  <span className="text-xs text-slate-500">
+                    Showing {((globalPagination.page - 1) * globalPagination.limit) + 1}–{Math.min(globalPagination.page * globalPagination.limit, globalPagination.total)} of {globalPagination.total} global results
+                  </span>
+                  <Pagination
+                    currentPage={globalPagination.page}
+                    totalPages={globalPagination.totalPages}
+                    onPageChange={(p) => {
+                      performGlobalSearch(p);
+                      window.scrollTo({ top: 300, behavior: 'smooth' });
+                    }}
+                  />
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Admin Import External Book Modal */}
+      {isAdmin && (
+        <AdminImportBookModal
+          isOpen={Boolean(importModalBook)}
+          onClose={() => setImportModalBook(null)}
+          book={importModalBook}
+          onSuccess={() => {
+            performGlobalSearch(globalPagination.page);
+            fetchBooks(1);
+          }}
+        />
       )}
     </div>
   );

@@ -1,8 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const bookController = require('../controllers/bookController');
+const globalBookController = require('../controllers/globalBookController');
 const reviewController = require('../controllers/reviewController');
 const { authenticateToken, requireAdmin } = require('../middleware/auth');
+
+// Global Book Discovery routes (must precede /:id)
+router.get('/global/search', globalBookController.searchGlobalBooks);
+router.get('/global/suggestions', globalBookController.getGlobalSuggestions);
+router.get('/global/details/:externalId', globalBookController.getGlobalBookDetails);
+router.post('/global/import', authenticateToken, requireAdmin, globalBookController.importGlobalBook);
 
 // Public / Authenticated read routes
 router.get('/discovery', bookController.getDiscoverySections);
